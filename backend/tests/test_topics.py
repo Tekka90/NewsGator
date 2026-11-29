@@ -350,6 +350,31 @@ async def test_orphaned_detected_rule_never_becomes_a_manual_topic(
     assert manual.status_code == 200 and manual.json() == []
 
 
+async def test_manual_only_without_all_supports_stale_web_client(
+    client: AsyncClient, db_session, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _discover(db_session)
+    assert (await client.get("/api/topics")).json()
+
+    filtered = await client.get("/api/topics", params={"manual_only": "true"})
+    assert filtered.status_code == 200 and filtered.json() == []
+
+    async def fake_embed(texts: list[str], *, model: str | None = None) -> list[list[float]]:
+        return [_vec(0)]
+
+    monkeypatch.setattr(topics_svc.llm_client, "embed", fake_embed)
+    created = await client.post(
+        "/api/topic-rules/custom", json={"query": "My subject", "mode": "follow"}
+    )
+    assert created.status_code == 201
+
+    filtered = await client.get("/api/topics", params={"manual_only": "true"})
+    assert [item["id"] for item in filtered.json()] == [-created.json()["id"]]
+    assert all(item["manual"] for item in filtered.json())
+
+
 # --- topic groups (galaxies) ---
 
 

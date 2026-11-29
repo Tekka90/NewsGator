@@ -161,7 +161,8 @@ async def list_topics(
 
     ``all=true`` returns every active topic with constellation positions instead.
     With ``all=true``: ``group=<id>`` returns only that group's topics, laid out among
-    themselves (no manual topics); ``manual_only=true`` returns only the typed topics."""
+    themselves (no manual topics); ``manual_only=true`` returns only the typed topics,
+    including when an older client omits ``all=true``."""
     _require_enabled()
     feed_ids = await _user_feed_ids(session, user)
     if not feed_ids:
@@ -174,7 +175,7 @@ async def list_topics(
         topic_query = topic_query.where(Topic.group_id == group)
     topics = (
         {}
-        if all and manual_only
+        if manual_only
         else {t.id: t for t in (await session.scalars(topic_query)).all()}
     )
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
