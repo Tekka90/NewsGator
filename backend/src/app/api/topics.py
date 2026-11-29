@@ -245,7 +245,7 @@ async def list_topics(
         else await _manual_topics(
             session,
             user,
-            [r for r in all_rules if r.source_topic_id is None and r.source_group_id is None],
+            [r for r in all_rules if r.source_kind == "manual"],
             recent_cut,
         )
     )

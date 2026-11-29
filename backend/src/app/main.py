@@ -149,6 +149,12 @@ ALEMBIC_DIR = BACKEND_DIR / "alembic"
 _LEGACY_STAMPS: list[tuple[list[tuple[str, str]], str]] = [
     (
         [
+            ("topic_rule", "source_kind"),
+        ],
+        "0035_topic_rule_source_kind",
+    ),
+    (
+        [
             ("story_set_aside", "story_id"),
         ],
         "0034_story_set_aside",

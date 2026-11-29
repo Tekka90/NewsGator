@@ -313,6 +313,7 @@ async def create_rule(
         centroid=topic.centroid,
         embed_model=settings.embed_model,
         threshold=settings.topic_match_threshold,
+        source_kind="topic",
         source_topic_id=topic.id,
         until_fade=until_fade,
         expires_at=expires_at,
@@ -354,6 +355,7 @@ async def create_group_rule(
         centroid=group.centroid,
         embed_model=settings.embed_model,
         threshold=settings.topic_match_threshold,
+        source_kind="group",
         source_group_id=group.id,
         until_fade=until_fade,
         expires_at=expires_at,
@@ -394,7 +396,7 @@ async def create_manual_rule(
     rules = (
         await session.scalars(select(TopicRule).where(TopicRule.user_id == user_id))
     ).all()
-    manual = [r for r in rules if r.source_topic_id is None and r.source_group_id is None]
+    manual = [r for r in rules if r.source_kind == "manual"]
     for old in manual:
         if old.label.casefold() == label.casefold():
             await delete_rule(session, old)
@@ -411,7 +413,7 @@ async def create_manual_rule(
         centroid=encode(vectors[0]),
         embed_model=settings.embed_model,
         threshold=settings.topic_match_threshold,
-        source_topic_id=None,
+        source_kind="manual",
         until_fade=False,
         expires_at=expires_at,
     )

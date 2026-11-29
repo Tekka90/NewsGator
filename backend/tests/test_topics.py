@@ -20,6 +20,7 @@ from app.models import (
     StorySetAside,
     StoryTopic,
     Topic,
+    TopicRule,
     UserFeed,
     utcnow,
 )
@@ -325,6 +326,28 @@ async def test_manual_topic_follow_filter_and_mode_switch(
     new_id = (await client.get("/api/topic-rules")).json()[0]["id"]
     assert (await client.delete(f"/api/topic-rules/{new_id}")).status_code == 204
     assert (await client.get("/api/topics", params={"all": "true"})).json() == []
+
+
+async def test_orphaned_detected_rule_never_becomes_a_manual_topic(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _discover(db_session)
+    topic_id = (await client.get("/api/topics", params={"all": "true"})).json()[0]["id"]
+    created = await client.post(f"/api/topics/{topic_id}/rules", json={"mode": "follow"})
+    assert created.status_code == 201
+
+    async with db_session() as s:
+        rule = await s.get(TopicRule, created.json()["id"])
+        assert rule is not None and rule.source_kind == "topic"
+        rule.source_topic_id = None
+        await s.commit()
+
+    manual = await client.get(
+        "/api/topics", params={"all": "true", "manual_only": "true"}
+    )
+    assert manual.status_code == 200 and manual.json() == []
 
 
 # --- topic groups (galaxies) ---

@@ -550,6 +550,9 @@ class TopicRule(Base):
     centroid: Mapped[bytes] = mapped_column(LargeBinary)
     embed_model: Mapped[str] = mapped_column(String(128), default="")
     threshold: Mapped[float] = mapped_column(Float)
+    # Persisted origin; null source ids alone cannot distinguish a typed topic
+    # from a detected rule whose source reference is no longer available.
+    source_kind: Mapped[str] = mapped_column(String(8))  # manual|topic|group|orphan
     source_topic_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # group rule: matches against the live member-topic centroids of this group
     source_group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
