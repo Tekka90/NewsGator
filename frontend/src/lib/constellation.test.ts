@@ -1,17 +1,31 @@
 // @ts-nocheck — runs under node:test (no @types/node in this project)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
+  compareRadar,
   declutterLabels,
   facingAngles,
   groupCss,
   hslToRgb,
   hueFromPosition,
+  radarStateBadges,
+  sortRadar,
   tintHue,
   topNFlags,
   HUE_MAX,
   HUE_MIN
 } from './constellation.ts';
+
+const radar = (id, values = {}) => ({
+  id,
+  label: `Topic ${id}`,
+  story_count: 1,
+  unread_count: 0,
+  recent_count: 0,
+  last_story_at: '2026-01-01T00:00:00+00:00',
+  ...values
+});
 
 test('hue follows azimuth and stays in the green→violet range', () => {
   const back = hueFromPosition([0, 0, -1]);
@@ -61,4 +75,45 @@ test('group colours and in-group tint stay near the group hue', () => {
     assert.ok(Math.abs(h - 200) <= 18 + 1e-9, String(h));
   }
   assert.ok(tintHue(5, [1, 0, 0]) >= 0 && tintHue(355, [-1, 0, -0.1]) < 360);
+});
+
+test('Radar priority is unread, recent activity, volume, last update, label, then id', () => {
+  const items = [
+    radar(6, { label: 'Zulu', unread_count: 1, recent_count: 10, story_count: 20 }),
+    radar(5, { label: 'Alpha', unread_count: 2 }),
+    radar(4, { label: 'Beta', unread_count: 1, recent_count: 11, story_count: 30 }),
+    radar(3, { label: 'beta', unread_count: 1, recent_count: 11, story_count: 30 }),
+    radar(2, { label: 'beta', unread_count: 1, recent_count: 11, story_count: 30 }),
+    radar(1, { label: 'Older', unread_count: 1, recent_count: 11, story_count: 30,
+      last_story_at: '2025-01-01T00:00:00+00:00' })
+  ];
+
+  assert.deepEqual(sortRadar(items).map(({ id }) => id), [5, 2, 3, 4, 1, 6]);
+  assert.ok(compareRadar(items[3], items[2]) < 0);
+});
+
+test('Radar badges stay separate and zero-rule state has no badge or counter fallback', () => {
+  assert.deepEqual(radarStateBadges({}), []);
+  assert.deepEqual(radarStateBadges({ rule: { mode: 'follow' } }), ['follow']);
+  assert.deepEqual(
+    radarStateBadges({ followed_topic_count: 3, muted_topic_count: 2 }),
+    ['follow', 'mute']
+  );
+});
+
+test('primary Radar surfaces use labelled counts and no primary/covered metrics', () => {
+  const files = [
+    '../routes/ai/+page.svelte',
+    './components/TopicSheet.svelte',
+    './components/GroupSheet.svelte'
+  ].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
+  const source = files.join('\n');
+
+  assert.ok(source.includes("topics.storyCount"));
+  assert.ok(source.includes("topics.unreadCount"));
+  assert.ok(!source.includes('topics.primaryCount'));
+  assert.ok(!source.includes('topics.coveredCount'));
+  assert.ok(!source.includes('covered_unread_count'));
+  assert.ok(!source.includes('followedTopics'));
+  assert.ok(!source.includes('mutedTopics'));
 });

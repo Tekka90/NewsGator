@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '$lib/api';
+  import { radarStateBadges } from '$lib/constellation';
   import { t } from '$lib/i18n';
   import { removeRuleAsking } from '$lib/ruleRemoval';
   import type { Topic, TopicDuration, TopicMode, TopicPreview } from '$lib/types';
@@ -19,6 +20,7 @@
   let duration = $state<TopicDuration>('fade');
   let busy = $state(false);
   let error = $state('');
+  const stateBadges = $derived(radarStateBadges(topic));
 
   const DURATIONS: TopicDuration[] = ['fade', '7d', '30d', 'forever'];
 
@@ -65,6 +67,13 @@
 <button class="bg" aria-label={$t('topics.close')} onclick={onclose} tabindex="-1"></button>
 <div class="sheet" role="dialog" aria-label={topic.label}>
   <h3>{topic.label}</h3>
+  <div class="statebadges">
+    {#each stateBadges as mode}
+      <span class="statebadge {mode}">
+        {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
+      </span>
+    {/each}
+  </div>
   {#if topic.manual}
     <p class="meta">
       {$t('topics.storyCount', { count: topic.story_count })} ·
@@ -92,12 +101,8 @@
   {:else}
   {#if topic.description}<p class="desc">{topic.description}</p>{/if}
   <p class="meta">
-    {$t('topics.primaryCount', { count: topic.story_count, unread: topic.unread_count })} ·
-    {$t('topics.coveredCount', {
-      count: topic.covered_story_count ?? topic.story_count,
-      unread: topic.covered_unread_count ?? topic.unread_count
-    })} ·
-    {$t('topics.sourceCount', { count: topic.source_count })}
+    {$t('topics.storyCount', { count: topic.story_count })} ·
+    {$t('topics.unreadCount', { count: topic.unread_count })}
   </p>
   {#if topic.rule}
     <button class="primary" disabled={busy} onclick={() => removeRule(topic)}>
@@ -158,6 +163,26 @@
     color: var(--muted);
     font-size: 0.85rem;
     margin: 0 0 0.6rem;
+  }
+  .statebadges {
+    display: flex;
+    gap: 0.35rem;
+    margin-bottom: 0.5rem;
+  }
+  .statebadge {
+    display: inline-flex;
+    border-radius: var(--radius-pill);
+    padding: 0.1rem 0.45rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+  .statebadge.follow {
+    color: var(--gator-forest-dark);
+    background: var(--gator-gold);
+  }
+  .statebadge.mute {
+    color: var(--gator-ink);
+    background: var(--gator-soft);
   }
   .hide {
     font-weight: 600;

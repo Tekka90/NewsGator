@@ -13,7 +13,9 @@ the topic fading and re-matches when the subject comes back.
 """
 
 import asyncio
+import unicodedata
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -167,6 +169,74 @@ def group_topics(vectors: dict[int, np.ndarray]) -> list[list[int]]:
         sums[a, :] += sums[b, :]
         sums[:, a] += sums[:, b]
     return sorted((sorted(m) for m in members.values()), key=lambda m: m[0])
+
+
+def normalize_group_label(label: str) -> str:
+    """Language-agnostic equality key for a galaxy label."""
+    folded = unicodedata.normalize("NFKD", label.casefold())
+    return "".join(ch for ch in folded if ch.isalnum())
+
+
+@dataclass
+class NamedTopicGroup:
+    """A labelled grouping plan before stable persistence."""
+
+    members: list[int]
+    centroid: np.ndarray
+    label: str
+    description: str
+    existing_ids: list[int] = field(default_factory=list)
+
+
+def merge_named_groups(
+    groups: list[NamedTopicGroup],
+    vectors: dict[int, np.ndarray],
+    weights: dict[int, int],
+) -> list[NamedTopicGroup]:
+    """Merge equal normalized labels transitively and recompute each centroid."""
+    buckets: dict[str, list[NamedTopicGroup]] = {}
+    for group in groups:
+        key = normalize_group_label(group.label)
+        if key:
+            buckets.setdefault(key, []).append(group)
+        else:
+            buckets.setdefault(f"__unnamed__:{group.members[0]}", []).append(group)
+
+    merged: list[NamedTopicGroup] = []
+    for bucket in buckets.values():
+        members = sorted({member for group in bucket for member in group.members})
+        if not members:
+            continue
+        old_ids = sorted({gid for group in bucket for gid in group.existing_ids})
+        if old_ids:
+            survivor = min(
+                bucket,
+                key=lambda group: min(group.existing_ids) if group.existing_ids else 10**30,
+            )
+        else:
+            survivor = max(
+                bucket,
+                key=lambda group: (
+                    len(group.members),
+                    sum(weights.get(member, 1) for member in group.members),
+                    -group.members[0],
+                ),
+            )
+        values = np.average(
+            [vectors[member] for member in members],
+            axis=0,
+            weights=[max(weights.get(member, 1), 1) for member in members],
+        )
+        merged.append(
+            NamedTopicGroup(
+                members=members,
+                centroid=np.asarray(values, dtype=np.float64),
+                label=survivor.label,
+                description=survivor.description,
+                existing_ids=old_ids,
+            )
+        )
+    return sorted(merged, key=lambda group: group.members[0])
 
 
 # --- persistence helpers ---
@@ -612,10 +682,7 @@ async def _refresh_topics(session: AsyncSession) -> dict[str, int]:
 
     for members_vec, members in cluster_vectors(unassigned, settings.topic_match_threshold):
         source_hosts = set().union(*(hosts.get(m, set()) for m in members))
-        if (
-            len(members) < settings.topic_min_stories
-            or len(source_hosts) < settings.topic_min_sources
-        ):
+        if len(members) < settings.topic_min_stories:
             continue
         central = max(members, key=lambda m: cosine_similarity(vectors[m], members_vec))
         label, description = await _label_topic(
@@ -719,13 +786,29 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
     between runs with no transaction open)."""
     report = {"groups_created": 0, "groups_deleted": 0, "groups_relabeled": 0}
     topics = list((await session.scalars(select(Topic).where(Topic.status == "active"))).all())
+    story_members: dict[int, set[int]] = {}
+    for tid, sid in (
+        await session.execute(
+            select(StoryTopic.topic_id, StoryTopic.story_id)
+            .join(Story, Story.id == StoryTopic.story_id)
+            .where(
+                StoryTopic.topic_id.in_([t.id for t in topics]),
+                Story.last_updated_at
+                >= datetime.now(UTC) - timedelta(days=settings.topic_window_days),
+            )
+        )
+    ).all():
+        story_members.setdefault(tid, set()).add(sid)
     dim = len(decode(topics[0].centroid)) if topics else 0
     by_id = {t.id: t for t in topics if len(decode(t.centroid)) == dim}
     vectors = {tid: decode(t.centroid) for tid, t in by_id.items()}
     plan = group_topics(vectors)
     group_vectors: list[np.ndarray] = []
+    group_weights: dict[int, int] = {
+        topic_id: max(by_id[topic_id].story_count, 1) for topic_id in by_id
+    }
     for members in plan:
-        weights = np.array([max(by_id[m].story_count, 1) for m in members], dtype=np.float64)
+        weights = np.array([group_weights[m] for m in members], dtype=np.float64)
         group_vectors.append(np.average([vectors[m] for m in members], axis=0, weights=weights))
     existing = {g.id: g for g in (await session.scalars(select(TopicGroup))).all()}
     old_members: dict[int, set[int]] = {}
@@ -734,7 +817,29 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
             old_members.setdefault(t.group_id, set()).add(t.id)
     await session.commit()
 
-    # greedy best-first identity matching on centroid cosine
+    # A plan that mostly contains a previous group's members inherits its identity. More
+    # than one plan may inherit it after a semantic split; named-label fusion below then
+    # reconciles them back into one stable galaxy without regenerating its label.
+    matched: dict[int, int] = {}  # plan index -> existing group id
+    for i, members in enumerate(plan):
+        incoming = set(members)
+        overlap_pairs = sorted(
+            (
+                (
+                    len(incoming & previous),
+                    len(incoming & previous) / len(incoming),
+                    old_id,
+                )
+                for old_id, previous in old_members.items()
+                if incoming & previous
+            ),
+            key=lambda item: (-item[0], -item[1], item[2]),
+        )
+        if overlap_pairs and overlap_pairs[0][1] >= 0.5:
+            matched[i] = overlap_pairs[0][2]
+
+    # Greedy centroid matching keeps identity for genuinely new plans whose topics moved.
+    taken = set(matched.values())
     pairs = sorted(
         (
             (cosine_similarity(vec, decode(g.centroid)), i, old_id)
@@ -744,8 +849,6 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
         ),
         key=lambda p: (-p[0], p[1], p[2]),
     )
-    matched: dict[int, int] = {}  # plan index -> existing group id
-    taken: set[int] = set()
     for sim, i, old_id in pairs:
         if sim < GROUP_IDENTITY_SIMILARITY:
             break
@@ -754,52 +857,100 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
         matched[i] = old_id
         taken.add(old_id)
 
-    assigned: dict[int, int] = {}  # topic id -> group id
+    named: list[NamedTopicGroup] = []
     for i, members in enumerate(plan):
         member_topics = sorted((by_id[m] for m in members), key=lambda t: -t.story_count)
         labels = [t.label for t in member_topics]
-        stories = sum(t.story_count for t in member_topics)
         found = matched.get(i)
-        gid: int
         if found is None:
             label, description = await _label_group(session, labels, labels[0])
-            group = TopicGroup(
+        else:
+            label, description = existing[found].label, existing[found].description
+        named.append(
+            NamedTopicGroup(
+                members=list(members),
+                centroid=group_vectors[i],
                 label=label,
                 description=description,
+                existing_ids=[found] if found is not None else [],
+            )
+        )
+
+    # Labels are the final equivalence relation. Existing aliases also absorb fragments
+    # whose centroid changed enough that only their name still identifies the galaxy.
+    for group in named:
+        normalized = normalize_group_label(group.label)
+        group.existing_ids = sorted(
+            set(group.existing_ids)
+            | {
+                old_id
+                for old_id, old in existing.items()
+                if normalized and normalize_group_label(old.label) == normalized
+            }
+        )
+    named = merge_named_groups(named, vectors, group_weights)
+
+    # A substantially changed galaxy gets one fresh description/label from all of its
+    # current member topics. The result is merged once more below, never in a loop.
+    for group in named:
+        if len(group.existing_ids) != 1:
+            continue
+        old_id = group.existing_ids[0]
+        before = old_members.get(old_id, set())
+        after = set(group.members)
+        union = before | after
+        changed = len(before ^ after) / len(union) if union else 0.0
+        if changed > 0.5:
+            member_topics = sorted((by_id[m] for m in group.members), key=lambda t: -t.story_count)
+            labels = [topic.label for topic in member_topics]
+            group.label, group.description = await _label_group(session, labels, labels[0])
+    named = merge_named_groups(named, vectors, group_weights)
+
+    assigned: dict[int, int] = {}  # topic id -> group id
+    redirects: dict[int, int] = {}
+    survivor_plans: dict[int, NamedTopicGroup] = {}
+    for group in named:
+        member_topics = sorted((by_id[m] for m in group.members), key=lambda t: -t.story_count)
+        stories = len(set().union(*(story_members.get(t.id, set()) for t in member_topics)))
+        survivor_id: int | None = min(group.existing_ids) if group.existing_ids else None
+        if survivor_id is None:
+            persisted = TopicGroup(
+                label=group.label,
+                description=group.description,
                 label_language=settings.summary_language,
-                centroid=encode(group_vectors[i]),
-                topic_count=len(members),
+                centroid=encode(group.centroid),
+                topic_count=len(group.members),
                 story_count=stories,
             )
-            session.add(group)
+            session.add(persisted)
             await session.flush()
-            gid = group.id
+            gid = persisted.id
             report["groups_created"] += 1
             await activity.emit(
                 session,
                 "topics",
                 "group_created",
-                {"group_id": gid, "label": label, "topics": len(members)},
+                {"group_id": gid, "label": group.label, "topics": len(group.members)},
             )
         else:
-            gid = found
-            group = existing[gid]
-            before = old_members.get(gid, set())
-            union = before | set(members)
-            changed = len(before ^ set(members)) / len(union) if union else 0.0
-            if changed > 0.5:
-                label, description = await _label_group(session, labels, labels[0])
-                group.label, group.description = label, description
-                group.label_language = settings.summary_language
+            gid = survivor_id
+            persisted = existing[gid]
+            if (persisted.label, persisted.description) != (group.label, group.description):
+                persisted.label, persisted.description = group.label, group.description
+                persisted.label_language = settings.summary_language
                 report["groups_relabeled"] += 1
                 await activity.emit(
-                    session, "topics", "group_relabeled", {"group_id": gid, "label": label}
+                    session, "topics", "group_relabeled", {"group_id": gid, "label": group.label}
                 )
-            group.centroid = encode(group_vectors[i])
-            group.topic_count = len(members)
-            group.story_count = stories
-        for m in members:
-            assigned[m] = gid
+            persisted.centroid = encode(group.centroid)
+            persisted.topic_count = len(group.members)
+            persisted.story_count = stories
+        for obsolete in group.existing_ids:
+            if obsolete != gid:
+                redirects[obsolete] = gid
+        survivor_plans[gid] = group
+        for member in group.members:
+            assigned[member] = gid
         await session.commit()
 
     for t in (await session.scalars(select(Topic).where(Topic.group_id.is_not(None)))).all():
@@ -812,6 +963,20 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
     await session.commit()
 
     keep = set(assigned.values())
+    if redirects:
+        for old_id, survivor in redirects.items():
+            centroid = encode(survivor_plans[survivor].centroid)
+            rows = (
+                await session.scalars(
+                    select(TopicRule).where(TopicRule.source_group_id == old_id)
+                )
+            ).all()
+            for rule in rows:
+                rule.source_group_id = survivor
+                rule.centroid = centroid
+                rule.label = survivor_plans[survivor].label
+        await session.commit()
+
     gone = [old_id for old_id in existing if old_id not in keep]
     if gone:
         await session.execute(delete(TopicGroup).where(TopicGroup.id.in_(gone)))
@@ -822,7 +987,10 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
         for rule in (
             await session.scalars(
                 select(TopicRule).where(
-                    TopicRule.source_group_id.in_(gone), TopicRule.until_fade.is_(True)
+                    TopicRule.source_group_id.in_(
+                        [old_id for old_id in gone if old_id not in redirects]
+                    ),
+                    TopicRule.until_fade.is_(True),
                 )
             )
         ).all():

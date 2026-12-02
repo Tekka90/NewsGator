@@ -15,6 +15,8 @@
     groupCss,
     hslToRgb,
     hueFromPosition,
+    radarStateBadges,
+    sortRadar,
     tintHue,
     topNFlags,
     type LabelBox
@@ -150,9 +152,7 @@
       // normalised so the biggest topic of the current view is always the largest
       n.rTarget = n.full ? 5 + 21 * Math.sqrt(sc[i] / top) : 2.5;
     });
-    ranked = [...nodes]
-      .sort((a, b) => b.score - a.score)
-      .map((n) => n.topic);
+    ranked = sortRadar(nodes.map((n) => n.topic));
     needsDraw = true;
   }
 
@@ -163,8 +163,8 @@
     story_count: g.story_count,
     source_count: g.topic_count,
     unread_count: g.unread_count,
-    recent_count: 0,
-    last_story_at: '',
+    recent_count: g.recent_count ?? 0,
+    last_story_at: g.last_story_at ?? null,
     rule: g.rule ? { id: g.rule.id, mode: g.rule.mode } : null,
     position: g.position,
     group: g,
@@ -211,7 +211,13 @@
   }
 
   const stateOf = (tp: Star) => (tp.rule?.mode === 'mute' ? 'muted' : tp.rule?.mode === 'follow' ? 'followed' : 'active');
-  const stateText = (tp: Star) => $t('topics.state_' + stateOf(tp));
+  const stateBadges = (tp: Star) => radarStateBadges(tp);
+  const stateText = (tp: Star) => {
+    const badges = stateBadges(tp);
+    return badges.length
+      ? badges.map((mode) => $t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')).join(', ')
+      : $t('topics.state_active');
+  };
 
   async function fetchLevel(lv: Level): Promise<{ stars: Star[]; level: Level }> {
     if (lv === 'groups') {
@@ -255,7 +261,7 @@
     }
     if (level !== asked) return; // the user moved on while this was loading
     level = landed;
-    topics = found;
+    topics = sortRadar(found);
     syncNodes();
     if (focused) focused = topics.find((x) => x.id === focused!.id) ?? null;
     loading = false;
@@ -917,21 +923,22 @@
           {#if focused.description}<span class="fdesc">{focused.description}</span>{/if}
           <span>
             {$t('topics.topicCount', { count: focused.group.topic_count })} ·
-            {$t('topics.primaryCount', { count: focused.story_count, unread: focused.unread_count })} ·
-            {$t('topics.coveredCount', {
-              count: focused.covered_story_count ?? focused.story_count,
-              unread: focused.covered_unread_count ?? focused.unread_count
-            })}
+            {$t('topics.storyCount', { count: focused.story_count })} ·
+            {$t('topics.unreadCount', { count: focused.unread_count })}
           </span>
         {:else}
           <span>
-            {$t('topics.primaryCount', { count: focused.story_count, unread: focused.unread_count })} ·
-            {$t('topics.coveredCount', {
-              count: focused.covered_story_count ?? focused.story_count,
-              unread: focused.covered_unread_count ?? focused.unread_count
-            })}
+            {$t('topics.storyCount', { count: focused.story_count })} ·
+            {$t('topics.unreadCount', { count: focused.unread_count })}
           </span>
         {/if}
+        <span class="statebadges">
+          {#each stateBadges(focused) as mode}
+            <b class="statebadge {mode}">
+              {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
+            </b>
+          {/each}
+        </span>
       </div>
       {#if focused.group}
         {@const fg = focused.group}
@@ -963,19 +970,20 @@
       <li class:isfocus={focused?.id === tp.id}>
         <button type="button" class="rowmain" onclick={() => focusTopic(tp)}>
           <span class="sd {st}" aria-hidden="true"></span>
-          <span class="rl">{tp.label}</span>
+          <span class="rl">
+            {tp.label}
+            <span class="statebadges">
+              {#each stateBadges(tp) as mode}
+                <b class="statebadge {mode}">
+                  {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
+                </b>
+              {/each}
+            </span>
+          </span>
           <span class="rc">
-            {#if tp.group && ((tp.group.followed_topic_count ?? 0) + (tp.group.muted_topic_count ?? 0) > 0)}
-              <span class="groupmarks">
-                {#if tp.group.followed_topic_count}<b class="followmark">★ {tp.group.followed_topic_count}</b>{/if}
-                {#if tp.group.muted_topic_count}<b class="mutemark">× {tp.group.muted_topic_count}</b>{/if}
-              </span>
-            {:else}
-              {tp.unread_count}
-              {#if (tp.covered_unread_count ?? tp.unread_count) !== tp.unread_count}
-                <span class="covered">/ {tp.covered_unread_count}</span>
-              {/if}
-            {/if}
+            {#if tp.group}{$t('topics.topicCount', { count: tp.group.topic_count })} · {/if}
+            {$t('topics.storyCount', { count: tp.story_count })} ·
+            {$t('topics.unreadCount', { count: tp.unread_count })}
           </span>
           <span class="sr-only">{stateText(tp)}</span>
         </button>
@@ -1148,12 +1156,27 @@
     color: var(--gator-forest-dark);
     background: var(--gator-gold);
   }
-  .groupmarks {
+  .statebadges {
     display: inline-flex;
     gap: 0.3rem;
+    align-items: center;
   }
-  .followmark { color: var(--gator-gold); }
-  .mutemark { color: var(--gator-muted); }
+  .statebadge {
+    display: inline-flex;
+    border-radius: var(--radius-pill);
+    padding: 0.08rem 0.35rem;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+  .statebadge.follow {
+    color: var(--gator-forest-dark);
+    background: var(--gator-gold);
+  }
+  .statebadge.mute {
+    color: var(--gator-paper);
+    background: rgba(248, 247, 241, 0.18);
+  }
   .listtoggle {
     display: inline-block;
   }

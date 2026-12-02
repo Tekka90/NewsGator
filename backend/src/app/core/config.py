@@ -119,13 +119,12 @@ class Settings(BaseSettings):
     topics_enabled: bool = True
     topic_window_days: int = 14  # stories considered when discovering topics
     topic_min_stories: int = 5  # smallest cluster promoted to a topic
-    topic_min_sources: int = 3  # distinct source hosts a topic needs
     topic_match_threshold: float = 0.55  # cosine(story centroid, topic/rule centroid)
     topic_refresh_minutes: int = 60  # discovery / fade / rule-expiry sweep
     topic_fade_days: int = 7  # no new story for this long -> topic faded
     topic_max_visible: int = 8  # chips offered to a user at once
     topic_min_user_share: float = 0.03  # topic share of the user's unread to be offered
-    topic_group_threshold: float = 0.70  # cosine (average linkage) below which topics stay apart
+    topic_group_threshold: float = 0.60  # cosine (average linkage) below which topics stay apart
     topic_group_max: int = 12  # at most this many groups ("galaxies")
     topic_manual_max: int = 30  # manual (typed) topics per user
     topic_rule_scan_days: int = 30  # stories re-evaluated when a rule is created

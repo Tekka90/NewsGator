@@ -21,8 +21,8 @@ Everything is generic: embeddings + LLM labels, no hardcoded terms (rule 0).
 1. Assign (after clustering, on create / version bump): ANN on `topic` collection + exact cosine re-rank;
    `>= TOPIC_MATCH_THRESHOLD` assigns (no LLM in v1; corrections come from user feedback).
 2. Birth (`topic_refresh` scheduler job, every `TOPIC_REFRESH_MINUTES`): greedy density clustering of unassigned
-   story centroids in `TOPIC_WINDOW_DAYS`; keep clusters with `>= TOPIC_MIN_STORIES` stories and
-   `>= TOPIC_MIN_SOURCES` distinct source hosts.
+   story centroids in `TOPIC_WINDOW_DAYS`; keep clusters with `>= TOPIC_MIN_STORIES` stories. Distinct
+   source hosts are counted as metadata but do not affect eligibility.
 3. Label: one LLM call per new topic (≈5 headlines) → `{label, description}`; fallback = most central headline.
 4. Drift/fade: centroid = running mean; topic `faded` after `TOPIC_FADE_DAYS` without a new story.
 5. Rule matching: a rule matches a story when cosine(story centroid, rule centroid) `>= rule.threshold`.
@@ -36,8 +36,17 @@ Everything is generic: embeddings + LLM labels, no hardcoded terms (rule 0).
 - Topic centroids live in the DB (few rows, numpy brute force) — no `VectorStore` change.
 
 ## 5. API (all under /api; document in SPEC §6 + APPLE_CLIENT_COMPATIBILITY.md)
-- `GET /topics` — trending for the user: `[{id,label,description,story_count,source_count,unread_count,velocity,rule}]`,
+- `GET /topics` — trending for the user: `[{id,label,description,story_count,source_count,unread_count,recent_count,last_story_at,rule}]`,
   capped at `TOPIC_MAX_VISIBLE`, only topics above `TOPIC_MIN_USER_SHARE` of the user's unread.
+  `story_count` uses the server's 14-day primary window; unread is the user's visible,
+  non-ignored population. `covered_*` is nullable compatibility diagnostics, never a UI
+  fallback copy of primary counts.
+- `GET /topic-groups` — `story_count` is the distinct union of member-topic story IDs
+  (equivalent to their sum when primary membership is unique); unread remains per-user and
+  non-ignored. Groups use a 0.60 average-linkage cutoff, then galaxies with equal normalized
+  labels (case/diacritics/space/punctuation ignored) merge transitively regardless of similarity.
+  The oldest matching ID survives, rules follow it, and membership/centroid/counts are recomputed.
+  Groups expose `recent_count` and `last_story_at` for the shared ordering.
 - `GET /topics/{id}/preview` — sample headlines + `would_hide_unread`.
 - `POST /topics/{id}/rules {mode, expires_at?}` / `GET /topic-rules` / `PATCH|DELETE /topic-rules/{id}`.
 - `POST /stories/{id}/topic-feedback {rule_id}` — "not about this topic" (tightens that rule's threshold).
@@ -51,6 +60,10 @@ Everything is generic: embeddings + LLM labels, no hardcoded terms (rule 0).
 - `TopicStrip.svelte` (≤ `TOPIC_MAX_VISIBLE` chips sized by volume, shown only when relevant), `TopicSheet.svelte`
   (preview, Mute until-fades/7d/30d/forever, Follow), "N hidden" chip + Ignored Smart View, Settings "Topic rules" card
   (+ admin tuning group). i18n: keys in `en/topics.json` + 9 locales, `npm run i18n:check`. Colors via `theme.css` tokens.
+
+Radar's primary surfaces use only `X topics · Y stories · Z unread` for a galaxy and
+`Y stories · Z unread` for a topic. Followed/muted are separate badges. Both levels sort by
+unread, 48-hour activity, volume, last update, label, and ID.
 
 ## 7. Apple
 - ServerClient: DTOs + endpoint methods; `WorkspaceBackend` gains topic methods; shared `TopicStrip`/sheet in
@@ -67,7 +80,7 @@ Everything is generic: embeddings + LLM labels, no hardcoded terms (rule 0).
 assignment cases; Python reference `services/topics.py::rule_matches` and Swift twin must both pass.
 
 ## 9. Config (`core/config.py` + `docker/.env.example` + settings whitelist)
-`TOPICS_ENABLED`, `TOPIC_WINDOW_DAYS`, `TOPIC_MIN_STORIES`, `TOPIC_MIN_SOURCES`, `TOPIC_MATCH_THRESHOLD`,
+`TOPICS_ENABLED`, `TOPIC_WINDOW_DAYS`, `TOPIC_MIN_STORIES`, `TOPIC_MATCH_THRESHOLD`,
 `TOPIC_REFRESH_MINUTES`, `TOPIC_FADE_DAYS`, `TOPIC_MAX_VISIBLE`, `TOPIC_MIN_USER_SHARE`.
 
 ## 10. Order of work

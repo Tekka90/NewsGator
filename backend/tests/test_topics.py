@@ -18,8 +18,10 @@ from app.models import (
     Feed,
     Story,
     StorySetAside,
+    StoryState,
     StoryTopic,
     Topic,
+    TopicGroup,
     TopicRule,
     UserFeed,
     utcnow,
@@ -62,7 +64,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> InMemoryVectorStore:
     for module in (topics_svc, topics_api, stories_api):
         monkeypatch.setattr(module, "get_vector_store", lambda session=None: s)
     monkeypatch.setattr(settings, "topic_min_stories", 3)
-    monkeypatch.setattr(settings, "topic_min_sources", 2)
     monkeypatch.setattr(settings, "topic_min_user_share", 0.0)
     monkeypatch.setattr(topics_svc.llm_client, "is_configured", lambda: False)
     return s
@@ -75,8 +76,10 @@ def _vec(on: int, dim: int = 8, jitter: float = 0.0) -> list[float]:
     return v.tolist()
 
 
-async def _seed(db_session, store: InMemoryVectorStore) -> list[int]:
-    """Five stories on axis 0 (the topic) and two unrelated ones, from distinct hosts."""
+async def _seed(
+    db_session, store: InMemoryVectorStore, *, single_host: bool = False
+) -> list[int]:
+    """Five stories on axis 0 (the topic) and two unrelated ones."""
     async with db_session() as s:
         feed = Feed(url="https://t.example.com/rss", title="T")
         s.add(feed)
@@ -92,7 +95,7 @@ async def _seed(db_session, store: InMemoryVectorStore) -> list[int]:
                 Article(
                     feed_id=feed.id,
                     guid=f"t-{i}",
-                    url=f"https://host{i}.example.com/{i}",
+                    url=f"https://{'shared' if single_host else f'host{i}'}.example.com/{i}",
                     title=f"A{i}",
                     story_id=story.id,
                     processing_state="clustered",
@@ -124,6 +127,58 @@ async def test_refresh_discovers_topic(client: AsyncClient, db_session, store) -
     assert (await _discover(db_session))["created"] == 0
     listed = (await client.get("/api/topics")).json()
     assert len(listed) == 1 and listed[0]["unread_count"] == 5 and listed[0]["rule"] is None
+    assert listed[0]["covered_story_count"] is None
+    assert listed[0]["covered_unread_count"] is None
+
+
+async def test_refresh_discovers_five_stories_from_one_domain(
+    client: AsyncClient, db_session, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_admin(client)
+    monkeypatch.setattr(settings, "topic_min_stories", 5)
+    ids = await _seed(db_session, store, single_host=True)
+
+    report = await _discover(db_session)
+
+    assert report["created"] == 1
+    topic = (await client.get("/api/topics")).json()[0]
+    assert topic["story_count"] == 5 and topic["source_count"] == 1
+    async with db_session() as s:
+        members = set((await s.scalars(select(StoryTopic.story_id))).all())
+    assert members == set(ids[:5])
+
+
+async def test_radar_counts_only_the_server_topic_window(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    ids = await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        old = await s.get(Story, ids[0])
+        assert old is not None
+        old.last_updated_at = utcnow() - timedelta(days=settings.topic_window_days + 1)
+        await s.commit()
+
+    await _discover(db_session)
+
+    topic = (await client.get("/api/topics", params={"all": "true"})).json()[0]
+    group = (await client.get("/api/topic-groups")).json()[0]
+    assert topic["story_count"] == topic["unread_count"] == 4
+    assert group["story_count"] == group["unread_count"] == 4
+
+
+def test_topic_similarity_keeps_the_existing_threshold() -> None:
+    vectors = {
+        1: np.array([1.0, 0.0]),
+        2: np.array([0.5, np.sqrt(0.75)]),
+    }
+
+    at_current_threshold = topics_svc.cluster_vectors(vectors, 0.55)
+    below_current_threshold = topics_svc.cluster_vectors(vectors, 0.49)
+
+    assert [members for _, members in at_current_threshold] == [[1], [2]]
+    assert [members for _, members in below_current_threshold] == [[1, 2]]
 
 
 def test_layout_positions_are_bounded_and_keep_neighbours_close() -> None:
@@ -136,6 +191,45 @@ def test_layout_positions_are_bounded_and_keep_neighbours_close() -> None:
     assert near < far
     assert topics_svc.layout_positions({}) == {}
     assert topics_svc.layout_positions({7: a1}) == {7: (0.0, 0.0, 0.0)}
+
+
+def test_radar_sort_priority_and_stable_tiebreakers() -> None:
+    base = dict(
+        description="",
+        source_count=1,
+        covered_story_count=None,
+        covered_unread_count=None,
+        group_id=None,
+        rule=None,
+        manual=False,
+        position=None,
+    )
+    items = [
+        topics_api.TopicOut(
+            id=5, label="Zulu", story_count=20, unread_count=1, recent_count=10,
+            last_story_at="2026-01-05T00:00:00+00:00", **base
+        ),
+        topics_api.TopicOut(
+            id=4, label="Alpha", story_count=10, unread_count=2, recent_count=0,
+            last_story_at="2026-01-01T00:00:00+00:00", **base
+        ),
+        topics_api.TopicOut(
+            id=3, label="Beta", story_count=30, unread_count=1, recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00", **base
+        ),
+        topics_api.TopicOut(
+            id=2, label="beta", story_count=30, unread_count=1, recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00", **base
+        ),
+        topics_api.TopicOut(
+            id=1, label="beta", story_count=30, unread_count=1, recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00", **base
+        ),
+    ]
+
+    ordered = topics_api._sorted_radar(items)
+
+    assert [item.id for item in ordered] == [4, 1, 2, 3, 5]
 
 
 async def test_topics_all_returns_positions(client: AsyncClient, db_session, store) -> None:
@@ -407,6 +501,52 @@ def test_group_topics_separates_caps_and_is_deterministic(monkeypatch) -> None:
     assert capped == topics_svc.group_topics(spread)
 
 
+def test_group_topics_default_threshold_is_060(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "topic_group_threshold", 0.60)
+    vectors = {
+        1: _unit((0, 0.8), (1, 0.6)),
+        2: _unit((0, 1)),
+        3: _unit((2, 1)),
+    }
+
+    assert settings.topic_group_threshold == 0.60
+    assert topics_svc.group_topics(vectors) == [[1, 2], [3]]
+
+
+def test_group_label_normalization_and_homonym_merge_are_transitive() -> None:
+    names = [
+        "  ÉCONOMIE—Monde! ",
+        "economie monde",
+        "Economie... Monde",
+    ]
+    assert {topics_svc.normalize_group_label(name) for name in names} == {"economiemonde"}
+
+    vectors = {
+        1: np.array([1.0, 0.0]),
+        2: np.array([0.8, 0.2]),
+        3: np.array([0.7, 0.3]),
+        4: np.array([0.0, 1.0]),
+    }
+    plans = [
+        topics_svc.NamedTopicGroup([1], vectors[1], names[0], "Premier", [9]),
+        topics_svc.NamedTopicGroup([2], vectors[2], names[1], "Deuxième", []),
+        topics_svc.NamedTopicGroup([3], vectors[3], names[2], "Troisième", [7]),
+        topics_svc.NamedTopicGroup([4], vectors[4], "Culture", "Autre", []),
+    ]
+
+    merged = topics_svc.merge_named_groups(plans, vectors, {1: 2, 2: 1, 3: 1, 4: 1})
+
+    assert len(merged) == 2
+    combined = next(group for group in merged if len(group.members) == 3)
+    assert combined.members == [1, 2, 3]
+    assert combined.existing_ids == [7, 9]
+    assert combined.label == names[2]  # oldest existing galaxy (id 7) owns the merged label
+    assert combined.description == "Troisième"
+    expected = np.average([vectors[1], vectors[2], vectors[3]], axis=0, weights=[2, 1, 1])
+    assert np.allclose(combined.centroid, expected)
+    assert any(group.members == [4] and group.label == "Culture" for group in merged)
+
+
 async def _seed_topic(db_session, store: InMemoryVectorStore, axis: int, first: int) -> list[int]:
     async with db_session() as s:
         feed = (await s.scalars(select(Feed))).first()
@@ -472,6 +612,76 @@ async def test_groups_api_scoping_and_identity(client: AsyncClient, db_session, 
     assert (await _discover(db_session))["groups_created"] == 0
     again = (await client.get("/api/topic-groups")).json()
     assert [(g["id"], g["label"]) for g in again] == [(g["id"], g["label"]) for g in groups]
+
+
+async def test_homonym_groups_keep_oldest_id_members_and_rules(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _seed_topic(db_session, store, 3, 10)
+    await _discover(db_session)
+
+    groups = (await client.get("/api/topic-groups")).json()
+    first, second = sorted(groups, key=lambda group: group["id"])
+    await client.post(
+        f"/api/topic-groups/{first['id']}/rules",
+        json={"mode": "mute", "duration": "forever"},
+    )
+    await client.post(
+        f"/api/topic-groups/{second['id']}/rules",
+        json={"mode": "follow", "duration": "forever"},
+    )
+    async with db_session() as session:
+        old_first = await session.get(TopicGroup, first["id"])
+        old_second = await session.get(TopicGroup, second["id"])
+        assert old_first is not None and old_second is not None
+        old_first.label = "  Énergie—Climat !"
+        old_second.label = "energie climat"
+        await session.commit()
+
+    report = await _discover(db_session)
+
+    merged = (await client.get("/api/topic-groups")).json()
+    assert len(merged) == 1
+    assert merged[0]["id"] == first["id"]
+    assert merged[0]["topic_count"] == 2
+    assert merged[0]["story_count"] == 10
+    assert report["groups_deleted"] == 1
+    topics = (await client.get("/api/topics", params={"all": "true"})).json()
+    assert {topic["group_id"] for topic in topics} == {first["id"]}
+    rules = (await client.get("/api/topic-rules")).json()
+    assert {rule["group_id"] for rule in rules} == {first["id"]}
+    assert {rule["mode"] for rule in rules} == {"mute", "follow"}
+
+
+async def test_group_metrics_deduplicate_primary_stories_and_sort_visible_unread(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    ids = await _seed(db_session, store)
+    await _seed_topic(db_session, store, 3, 10)
+    await _discover(db_session)
+
+    async with db_session() as s:
+        topics = list((await s.scalars(select(Topic).order_by(Topic.id))).all())
+        first_group = topics[0].group_id
+        assert first_group is not None and topics[1].group_id is not None
+        topics[1].group_id = first_group
+        s.add(StoryTopic(story_id=ids[0], topic_id=topics[1].id, similarity=1.0))
+        s.add(StoryState(user_id=1, story_id=ids[0], is_read=True, read_at_version=1))
+        await s.commit()
+
+    groups = (await client.get("/api/topic-groups")).json()
+    merged = next(group for group in groups if group["id"] == first_group)
+    other = next(group for group in groups if group["id"] != first_group)
+
+    assert merged["topic_count"] == 2
+    assert merged["story_count"] == 10  # 5 + 6 primary rows, minus the duplicate story
+    assert merged["unread_count"] == 9
+    assert other["unread_count"] == 0
+    assert groups[0]["id"] == merged["id"]
+    assert "recent_count" in merged and merged["last_story_at"]
 
 
 async def test_group_rule_mutes_live_and_replaces(client: AsyncClient, db_session, store) -> None:

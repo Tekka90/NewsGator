@@ -41,6 +41,53 @@ export function topNFlags(scores: number[], n: number): boolean[] {
   return flags;
 }
 
+export interface RadarSortable {
+  id: number;
+  label: string;
+  story_count: number;
+  unread_count: number;
+  recent_count: number;
+  last_story_at: string | null;
+}
+
+const radarTime = (value: string | null) => {
+  const parsed = Date.parse(value ?? '');
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+};
+
+const compareText = (a: string, b: string) => {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+
+/** Stable Radar order shared by galaxies and topics; metrics always compare descending. */
+export function compareRadar(a: RadarSortable, b: RadarSortable): number {
+  return (
+    b.unread_count - a.unread_count ||
+    b.recent_count - a.recent_count ||
+    b.story_count - a.story_count ||
+    radarTime(b.last_story_at) - radarTime(a.last_story_at) ||
+    compareText(a.label, b.label) ||
+    a.id - b.id
+  );
+}
+
+export const sortRadar = <T extends RadarSortable>(items: T[]): T[] => [...items].sort(compareRadar);
+
+export interface RadarRuleState {
+  rule?: { mode: 'follow' | 'mute' } | null;
+  followed_topic_count?: number;
+  muted_topic_count?: number;
+}
+
+/** Present each followed/muted state independently, without counts in the primary UI. */
+export function radarStateBadges(item: RadarRuleState): ('follow' | 'mute')[] {
+  const followed = item.rule?.mode === 'follow' || (item.followed_topic_count ?? 0) > 0;
+  const muted = item.rule?.mode === 'mute' || (item.muted_topic_count ?? 0) > 0;
+  return [...(followed ? ['follow' as const] : []), ...(muted ? ['mute' as const] : [])];
+}
+
 export interface LabelBox {
   id: number;
   score: number;

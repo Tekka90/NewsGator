@@ -375,7 +375,7 @@ export interface Topic {
   covered_story_count?: number;
   covered_unread_count?: number;
   recent_count: number;
-  last_story_at: string;
+  last_story_at: string | null;
   /** topic group (galaxy) it belongs to; null for typed topics (absent on old servers) */
   group_id?: number | null;
   rule: { id: number; mode: TopicMode } | null;
@@ -416,6 +416,10 @@ export interface TopicGroup {
   topic_count: number;
   story_count: number;
   unread_count: number;
+  /** Additive activity data used for Radar ordering; absent on older servers. */
+  recent_count?: number;
+  /** Last story update in the group; absent on older servers. */
+  last_story_at?: string | null;
   /** 0-359, (id * 137) % 360 */
   hue: number;
   position: [number, number, number];

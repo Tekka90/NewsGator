@@ -446,8 +446,9 @@ A **topic** is a cluster of story centroids over a rolling window (`TOPIC_WINDOW
 `EMBED_MODEL` vectors as clustering, no keyword lists. `services/topics.py::refresh_topics` (scheduler
 `topic_refresh_sweep`, every `TOPIC_REFRESH_MINUTES`) assigns window stories to existing topics
 (cosine to the topic centroid `>= TOPIC_MATCH_THRESHOLD`), clusters the rest greedily, promotes
-clusters with `>= TOPIC_MIN_STORIES` stories from `>= TOPIC_MIN_SOURCES` distinct hosts, names each new
-topic with ONE LLM call (`topic_label`, `SUMMARY_LANGUAGE`; fallback = most central headline), fades
+clusters with `>= TOPIC_MIN_STORIES` stories (the number of distinct source hosts is retained only as
+`source_count` metadata and never gates eligibility), names each new topic with ONE LLM call
+(`topic_label`, `SUMMARY_LANGUAGE`; fallback = most central headline), fades
 topics idle for `TOPIC_FADE_DAYS`, and expires user rules. `cluster_article` calls
 `evaluate_story` (no LLM; savepoint-isolated) so new stories join topics/rules immediately.
 Topic centroids are stored in the DB (few rows, brute-force numpy) — not in the `VectorStore`.
@@ -456,7 +457,9 @@ Users act through a **rule** (`topic_rule`, per user, mode `mute|follow`). It sn
 centroid + threshold + `embed_model` and semantically covers **the topic's primary members plus
 overlapping stories**. The matched set is materialized in `story_rule_match`; the topic's
 materialized `StoryTopic` membership remains the narrower "primary" population. Both populations
-are exposed so Radar can show `primary` and `covered` counts while mute/follow acts on covered.
+are retained internally: mute/follow acts on the covered population, while
+`covered_story_count` / `covered_unread_count` are nullable API compatibility diagnostics and
+are `null` when no user rule exists. They are not main Radar UI metrics.
 `source_kind` persistently distinguishes `manual`, `topic`, `group`, and `orphan` origins;
 "My topics" is never inferred solely from null source IDs.
 Duration: `fade` (default: ends when the source topic fades), `7d`, `30d`, `forever`. One rule per
@@ -468,7 +471,7 @@ rule's threshold just above the story's similarity.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /topics` | topics worth showing: the user's ruled topics + up to `TOPIC_MAX_VISIBLE` trending ones whose share of the user's unread is `>= TOPIC_MIN_USER_SHARE`; `[{id,label,description,story_count,source_count,unread_count,recent_count,last_story_at,rule:{id,mode}\|null}]`; 404 when `TOPICS_ENABLED` is off |
+| `GET /topics` | topics worth showing: the user's ruled topics + up to `TOPIC_MAX_VISIBLE` trending ones whose share of the user's unread is `>= TOPIC_MIN_USER_SHARE`; `[{id,label,description,story_count,source_count,unread_count,recent_count,last_story_at,rule:{id,mode}\|null}]`; `story_count` is the topic's 14-day primary population, `unread_count` is the requesting user's visible, non-ignored unread subset; 404 when `TOPICS_ENABLED` is off |
 | `GET /topics/{id}/preview` | `{would_hide_unread, samples:[{id,title}]}` for the user |
 | `POST /topics/{id}/rules` | body `{mode: mute\|follow, duration: fade\|7d\|30d\|forever}` → rule (201); replaces an existing rule on that topic |
 | `GET /topic-rules`, `DELETE /topic-rules/{id}` | the user's rules (`matched_stories`, `hidden_unread`, `expires_at`, `until_fade`); delete = unmute |
@@ -480,8 +483,8 @@ the Swift twin must pass it. `/health` `features` includes `topics`.
 
 **Typed topics & Followed (follow-up):** `POST /api/topic-rules/custom {query, mode, duration}` embeds a user phrase into a rule with no source topic (max `TOPIC_MANUAL_MAX`=30, label 2–80 chars; errors `invalid_length`, `too_many`, `embedding_failed`); `PATCH /api/topic-rules/{id} {mode}` switches follow/mute. Typed rules appear in `GET /api/topics` as stars with `manual: true`, `id = -rule_id`. `GET /api/stories?followed=true` lists followed stories; `/api/stories/counts` has `followed` (unread). Apple clients notify locally; no web push.
 
-**Topic groups / galaxies (Alembic `0033`):** the refresh sweep clusters active topic centroids (`group_topics`: average-linkage cosine, cutoff `TOPIC_GROUP_THRESHOLD`=0.62, then merges closest pairs until ≤ `TOPIC_GROUP_MAX`=12 groups) into `topic_group` rows (`label`, `description`, `centroid`, `topic_count`, `story_count`); `Topic.group_id`. Group identity survives by greedy centroid matching (cosine ≥ 0.8); new groups get an LLM label (1–3 words + one sentence, `SUMMARY_LANGUAGE`; fallback = label of the largest member topic); an existing group is relabelled only when its member set changed by more than half. Empty groups are deleted. Each step commits separately.
-- `GET /api/topic-groups` → `[{id,label,description,topic_count,story_count,unread_count,followed_topic_count,muted_topic_count,hue,position:[x,y,z],rule:{id,mode,until_fade,expires_at}|null}]` (`hue = (id*137)%360`; positions = PCA over group centroids; unread scoped to the user's feeds).
+**Topic groups / galaxies (Alembic `0033`):** the refresh sweep clusters active topic centroids (`group_topics`: average-linkage cosine, cutoff `TOPIC_GROUP_THRESHOLD`=0.60, then merges closest pairs until ≤ `TOPIC_GROUP_MAX`=12 groups) into `topic_group` rows (`label`, `description`, `centroid`, `topic_count`, `story_count`); `Topic.group_id`. After labels are available, all galaxies with the same Unicode-normalized name (case, diacritics, whitespace and punctuation ignored) merge transitively, regardless of centroid similarity. The merge deduplicates topic memberships, recomputes the story-weighted centroid and counters, and deterministically keeps the oldest matching/existing group ID; without an existing identity, the largest group (then stable topic key) supplies the ID, label and description. Group rules are redirected to that survivor, while same-name new groups use the same stable identity instead of regenerating on every sweep. Semantic identity otherwise survives by centroid/membership matching; new groups get an LLM label (1–3 words + one sentence, `SUMMARY_LANGUAGE`; fallback = label of the largest member topic); an existing group is relabelled only when its member set changed by more than half. Empty groups are deleted. Each step commits separately.
+- `GET /api/topic-groups` → `[{id,label,description,topic_count,story_count,unread_count,recent_count,last_story_at,followed_topic_count,muted_topic_count,hue,position:[x,y,z],rule:{id,mode,until_fade,expires_at}|null}]` (`hue = (id*137)%360`; positions = PCA over group centroids). `story_count` is the union of member topics' 14-day primary story IDs (normally the sum, defensively deduplicated); `unread_count` is the requesting user's visible, non-ignored subset.
 - `GET /api/topic-groups/{id}/preview` → `{would_hide_unread, samples:[{id,title}]}`.
 - `POST /api/topic-groups/{id}/rules` body `{mode: mute|follow, duration: fade|7d|30d|forever}` → rule (201, same shape as topic rules, `topic_id: null`, `group_id` set); one rule per user+group (replaced). Matching is live: a story matches if its cosine to ANY current member-topic centroid ≥ `TOPIC_MATCH_THRESHOLD` (falls back to the rule's own centroid when the group vanished). `until_fade` = the group disappears.
 - `GET /api/topics` items gain `group_id` (null for typed topics); `?all=true&group=<id>` returns only that group's topics, PCA-laid-out among themselves; `?manual_only=true` strictly returns only persisted `source_kind=manual` rules (they belong to no group), with or without `all=true`, so older cached Web clients cannot count detected topics as typed ones. `?all=true` alone is unchanged (all topics + typed). `GET /api/topic-rules` items gain `group_id`. DELETE/PATCH rules work unchanged.
@@ -490,7 +493,7 @@ the Swift twin must pass it. `/health` `features` includes `topics`.
   - `POST /api/stories/{id}/unhide` → 204 (drops the user's set-aside row and mute matches for that story; a later update may re-match). `POST /api/stories/unhide-all` → `{"released": n}` (drops all set-aside rows and non-follow-covered mute matches; rules keep applying to future stories).
   - `GET /api/topic-rules` items gain `hidden_count` (stories the rule currently hides; 0 for follow rules); `GET /api/stories/{id}` gains `ignored`.
   - Web: "Show again" on hidden stories (list, deck, detail), "Show all" (confirm) in the hidden list, and removing a mute rule that hides stories asks "Also bring back the N hidden stories?".
-- Web: `/ai` shows groups first (hue-coloured, sized by story count); tap focuses, double-click/"Zoom in" opens the group's topic constellation; "My topics" lists typed topics.
+- Web/native Radar show a galaxy as `X topics · Y stories · Z unread` and a topic as `Y stories · Z unread`. Followed/muted are independent status badges, not metric counters; rule-coverage counters never appear in the main UI. Galaxies and topics share the stable ordering: unread desc, stories updated in the last 48 hours desc, story count desc, last update desc, localized-independent lowercase label, then ID. `/ai` shows groups first (hue-coloured, sized by story count); tap focuses, double-click/"Zoom in" opens the group's topic constellation; "My topics" lists typed topics.
 
 ### Story presets ("Smart Views") — 2026-10-21, Alembic `0024`
 
