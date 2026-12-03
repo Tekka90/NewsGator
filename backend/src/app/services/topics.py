@@ -302,7 +302,8 @@ async def _group_centroids(session: AsyncSession) -> dict[int, list[np.ndarray]]
     ).all()
     found: dict[int, list[np.ndarray]] = {}
     for gid, blob in rows:
-        found.setdefault(gid, []).append(decode(blob))
+        if gid is not None:
+            found.setdefault(gid, []).append(decode(blob))
     return found
 
 
@@ -672,13 +673,13 @@ async def _refresh_topics(session: AsyncSession) -> dict[str, int]:
             assignment[sid] = (best, best_sim)
 
     hosts: dict[int, set[str]] = {}
-    for sid, url in (
+    for article_story_id, url in (
         await session.execute(
             select(Article.story_id, Article.url).where(Article.story_id.in_(list(vectors)))
         )
     ).all():
-        if sid is not None:
-            hosts.setdefault(sid, set()).add(_host(url))
+        if article_story_id is not None:
+            hosts.setdefault(article_story_id, set()).add(_host(url))
 
     for members_vec, members in cluster_vectors(unassigned, settings.topic_match_threshold):
         source_hosts = set().union(*(hosts.get(m, set()) for m in members))

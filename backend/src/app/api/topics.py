@@ -493,7 +493,7 @@ async def list_topic_groups(
         ).all()
         unread_stories: dict[int, set[int]] = {}
         for gid, sid, hidden in rows:
-            if not hidden:
+            if not hidden and gid is not None:
                 unread_stories.setdefault(gid, set()).add(sid)
         unread = {gid: len(stories) for gid, stories in unread_stories.items()}
     rules = {
