@@ -1,4 +1,6 @@
 {
   "label": "Viste delle storie",
-  "itemCount": "{name}, {count}"
+  "itemCount": "{name}, {count}",
+  "followed": "Seguiti",
+  "hidden": "Nascoste"
 }

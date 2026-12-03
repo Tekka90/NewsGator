@@ -8,7 +8,7 @@
   import ReadeckIcon from '$lib/components/ReadeckIcon.svelte';
   import ShareButton from '$lib/components/ShareButton.svelte';
   import PresetBar from '$lib/components/PresetBar.svelte';
-  import { t } from '$lib/i18n';
+  import { t, tNow } from '$lib/i18n';
   import {
     adjustSavedCounts,
     defaultPresets,
@@ -56,6 +56,9 @@
   let readeckSaving = $state<Record<number, boolean>>({});
   let saving = $state<Record<number, boolean>>({});
   let presetCounts = $state<Record<string, number>>({});
+  let specialViewWasSelected = $derived(
+    activeId === 'followed' || activeId === 'hidden'
+  );
   // Sticky title + filter bar — its height is measured at click time so a
   // just-read story can be scrolled out exactly behind it.
   let pagehead = $state<HTMLElement>();
@@ -79,6 +82,7 @@
   let historyDone = $state(true);
   let historyLoading = false;
   let historyEnabled = $derived(isMobile && supportsHistory(activePreset, sort));
+  let hiddenOnly = $derived(activePreset?.criteria.hidden_only === true);
 
   let current = $derived(index < stories.length ? stories[index] : null);
   // Past the last card = the "all caught up" end card
@@ -181,6 +185,10 @@
         presets = doc.presets;
         compact = doc.compact;
         activeId = pickActivePreset(doc.presets, doc.last_preset_id, $currentUser?.story_filter)?.id ?? null;
+        if (
+          page.url.searchParams.get('hidden') === '1'
+          && doc.presets.some((p) => p.id === 'hidden' && p.enabled)
+        ) activeId = 'hidden';
       } catch {
         activeId = pickActivePreset(presets, null, $currentUser?.story_filter)?.id ?? null;
       }
@@ -230,12 +238,26 @@
         sort: sortOverride ?? undefined,
         order: orderOverride ?? undefined,
         category: category || undefined,
-        feedId: feedId || undefined
+        feedId: feedId || undefined,
       }),
       api.presets.counts().catch(() => null)
     ]);
     stories = fetchedStories;
-    if (counts) presetCounts = counts.counts;
+    if (counts) {
+      presetCounts = counts.counts;
+      if (
+        specialViewWasSelected
+        && activeId
+        && presetCounts[activeId] === 0
+      ) {
+        const fallback = pickActivePreset(presets, null)?.id ?? null;
+        if (fallback && fallback !== activeId) {
+          activeId = fallback;
+          await load();
+          return;
+        }
+      }
+    }
     index = 0;
     anchorIndex = 0;
     historyDone = true;
@@ -308,6 +330,12 @@
   /** Selecting a view applies its criteria + sort/order and drops every manual override. */
   function selectPreset(p: StoryPreset) {
     activeId = p.id;
+    if (page.url.searchParams.has('hidden')) {
+      const next = new URL(window.location.href);
+      if (p.id === 'hidden') next.searchParams.set('hidden', '1');
+      else next.searchParams.delete('hidden');
+      history.replaceState(history.state, '', next);
+    }
     sortOverride = null;
     orderOverride = null;
     category = '';
@@ -316,7 +344,9 @@
     api
       .patchMe({
         last_preset_id: p.id,
-        ...(p.kind === 'builtin' ? { story_filter: p.id as 'all' } : {})
+        ...(p.kind === 'builtin' && !['followed', 'hidden'].includes(p.id)
+          ? { story_filter: p.id as 'all' }
+          : {})
       })
       .then((u) => ($currentUser = u))
       .catch(() => {});
@@ -396,6 +426,12 @@
       scrollPastStory(story.id);
       await api.stories.read(story.id).catch(() => {});
     }
+  }
+
+  async function showAgainStory(story: StoryListItem, e?: Event) {
+    e?.stopPropagation();
+    await api.stories.unhide(story.id).catch(() => {});
+    stories = stories.filter((s) => s.id !== story.id);
   }
 
   async function toggleSaved(story: StoryListItem, e?: Event) {
@@ -554,7 +590,13 @@
 
   <div class="toolbar card">
     <div class="filters">
-      <PresetBar {presets} {activeId} counts={presetCounts} {compact} onselect={selectPreset} />
+      <PresetBar
+        {presets}
+        activeId={activeId}
+        counts={presetCounts}
+        {compact}
+        onselect={selectPreset}
+      />
     </div>
     {#if isMobile}
       <button
@@ -685,6 +727,8 @@
       <div class="row">
         <span class="chip">{current.category}</span>
         {#if !current.is_read}<span class="dot" title={$t('stories.unreadStory')}></span>{/if}
+        {#if hiddenOnly || current.ignored}<button class="linkbtn" onclick={(e) => showAgainStory(current!, e)}>{$t('topics.showAgain')}</button>{/if}
+        {#if current.followed}<span class="fstar" title={$t('stories.followedBadge')} aria-label={$t('stories.followedBadge')}>★</span>{/if}
         {#if current.updated_since_read}<span class="badge updated">{$t('stories.updatedBadge')}</span>{/if}
         {#if current.media_kind === 'video'}<span class="badge video">▶ {providerLabel(current.video_provider)}{#if current.video_duration} · {formatDuration(current.video_duration)}{/if}</span>{/if}
         {#if current.is_frozen}<span class="badge frozen">{$t('stories.archived')}</span>{/if}
@@ -769,6 +813,8 @@
       <div class="row">
         <span class="chip">{story.category}</span>
         {#if !story.is_read}<span class="dot" title={$t('stories.unreadStory')}></span>{/if}
+        {#if hiddenOnly || story.ignored}<button class="linkbtn" onclick={(e) => showAgainStory(story, e)}>{$t('topics.showAgain')}</button>{/if}
+        {#if story.followed}<span class="fstar" title={$t('stories.followedBadge')} aria-label={$t('stories.followedBadge')}>★</span>{/if}
         {#if story.updated_since_read}<span class="badge updated">{$t('stories.updatedBadge')}</span>{/if}
         {#if story.media_kind === 'video'}<span class="badge video">▶ {providerLabel(story.video_provider)}{#if story.video_duration} · {formatDuration(story.video_duration)}{/if}</span>{/if}
         {#if story.is_frozen}<span class="badge frozen">{$t('stories.archived')}</span>{/if}
@@ -959,6 +1005,12 @@
   }
   .summary { margin: 0; color: var(--text-secondary); line-height: 1.45; }
   .row { display: flex; align-items: center; gap: 0.45rem; }
+  .fstar {
+    color: var(--gator-gold);
+    font-size: 0.85rem;
+    line-height: 1;
+    flex-shrink: 0;
+  }
   .dot {
     width: 8px;
     height: 8px;

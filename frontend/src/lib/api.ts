@@ -19,6 +19,12 @@ import type {
   StoryDetail,
   StoryListItem,
   StoryPreset,
+  Topic,
+  TopicDuration,
+  TopicGroup,
+  TopicMode,
+  TopicPreview,
+  TopicRule,
   UsageByFeed,
   UsageDailyRow,
   UsageSummary,
@@ -337,6 +343,44 @@ export const api = {
       )
   },
 
+  // Topic Radar: trending topics + per-user mute/follow rules (404 when disabled server-side)
+  topics: {
+    list: (all = false, opts: { group?: number; manualOnly?: boolean } = {}) => {
+      if (!all) return req<Topic[]>('/topics');
+      const q = new URLSearchParams({ all: 'true' });
+      if (opts.group !== undefined) q.set('group', String(opts.group));
+      if (opts.manualOnly) q.set('manual_only', 'true');
+      return req<Topic[]>(`/topics?${q}`);
+    },
+    preview: (id: number) => req<TopicPreview>(`/topics/${id}/preview`),
+    createRule: (id: number, mode: TopicMode, duration: TopicDuration) =>
+      req<TopicRule>(`/topics/${id}/rules`, { method: 'POST', body: { mode, duration } }),
+    createManual: (query: string, mode: TopicMode, duration: Exclude<TopicDuration, 'fade'>) =>
+      req<TopicRule>('/topic-rules/custom', { method: 'POST', body: { query, mode, duration } }),
+    updateRule: (ruleId: number, mode: TopicMode) =>
+      req<TopicRule>(`/topic-rules/${ruleId}`, { method: 'PATCH', body: { mode } }),
+    rules: () => req<TopicRule[]>('/topic-rules'),
+    // keepHidden: a mute rule's stories stay hidden (set aside) instead of coming back
+    removeRule: (id: number, keepHidden?: boolean) =>
+      keepHidden === undefined
+        ? req<void>(`/topic-rules/${id}`, { method: 'DELETE' })
+        : req<void>(`/topic-rules/${id}/remove`, { method: 'POST', body: { keep_hidden: keepHidden } }),
+    // "this story is not about the topic" — makes the rule stricter
+    feedback: (ruleId: number, storyId: number) =>
+      req<TopicRule>(`/topic-rules/${ruleId}/feedback`, {
+        method: 'POST',
+        body: { story_id: storyId }
+      })
+  },
+
+  // Topic groups ("galaxies"): the top level of the constellation
+  topicGroups: {
+    list: () => req<TopicGroup[]>('/topic-groups'),
+    preview: (id: number) => req<TopicPreview>(`/topic-groups/${id}/preview`),
+    createRule: (id: number, mode: TopicMode, duration: TopicDuration) =>
+      req<TopicRule>(`/topic-groups/${id}/rules`, { method: 'POST', body: { mode, duration } })
+  },
+
   presets: {
     get: () => req<PresetsDoc>('/me/presets'),
     // replaces the whole list; the server validates, renumbers and returns it
@@ -377,7 +421,14 @@ export const api = {
       const params = new URLSearchParams();
       if (category) params.set('category', category);
       if (feedId) params.set('feed', String(feedId));
-      return req<{ all: number; unread: number; updated: number; saved: number }>(
+      return req<{
+        all: number;
+        unread: number;
+        updated: number;
+        saved: number;
+        ignored?: number;
+        followed?: number;
+      }>(
         `/stories/counts?${params}`
       );
     },
@@ -389,6 +440,9 @@ export const api = {
       req<SimilarStory[]>(`/stories/articles/${articleId}/similar-stories`),
     read: (id: number) => req<void>(`/stories/${id}/read`, { method: 'POST' }),
     unread: (id: number) => req<void>(`/stories/${id}/unread`, { method: 'POST' }),
+    // Topic Radar: show a hidden story again / release every hidden story
+    unhide: (id: number) => req<void>(`/stories/${id}/unhide`, { method: 'POST' }),
+    unhideAll: () => req<{ released: number }>('/stories/unhide-all', { method: 'POST' }),
     setSaved: (id: number, saved: boolean) =>
       req<{ saved: boolean; saved_at: string | null }>(`/stories/${id}/saved`, {
         method: saved ? 'PUT' : 'DELETE'

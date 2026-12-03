@@ -24,6 +24,8 @@ from app.models import (
     OverridePair,
     Story,
     StoryRevision,
+    StoryRuleMatch,
+    StorySetAside,
     StoryState,
     StoryTranslation,
     User,
@@ -32,6 +34,7 @@ from app.models import (
 )
 from app.services import activity, listen_text, llm_client, process, saved_links
 from app.services import story_presets as presets_svc
+from app.services import topics as topics_svc
 from app.services.fulltext import fetch_full_text
 from app.services.vectorstore import cosine_similarity, get_vector_store
 
@@ -66,6 +69,10 @@ class StoryListItem(BaseModel):
     video_embed_url: str | None = None
     video_provider: str | None = None  # youtube | file | embed
     video_duration: int | None = None  # seconds
+    # Topic Radar: matched a mute rule (hidden by default) / a follow rule
+    ignored: bool = False
+    followed: bool = False
+    topic_rule_id: int | None = None
 
 
 class ArticleOut(BaseModel):
@@ -102,6 +109,18 @@ class RevisionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RadarRef(BaseModel):
+    id: int
+    label: str
+    # 0..1 similarity of the story to the topic (or galaxy) centroid; None when it can't be computed
+    score: float | None = None
+
+
+class StoryRadar(BaseModel):
+    topic: RadarRef
+    group: RadarRef | None = None
+
+
 class StoryDetail(BaseModel):
     id: int
     title: str
@@ -126,6 +145,8 @@ class StoryDetail(BaseModel):
     video_embed_url: str | None = None
     video_provider: str | None = None
     video_duration: int | None = None
+    ignored: bool = False
+    radar: StoryRadar | None = None
 
 
 def _article_out(a: Article) -> ArticleOut:
@@ -306,9 +327,12 @@ async def _story_items(
 
     translations = await batch_get_translations(session, page_ids, user_lang)
 
+    visibility = await topics_svc.story_visibility_map(session, user.id, page_ids)
+
     out: list[StoryListItem] = []
     for story in page:
         state = states.get(story.id)
+        vis, rule_id = visibility.get(story.id, (topics_svc.VISIBLE, None))
         is_read, updated = _flags(state, story)
         is_saved, saved_at = _saved_flag(state)
         source_count, published_at = stats.get(story.id, (0, None))
@@ -342,6 +366,9 @@ async def _story_items(
                 saved=is_saved,
                 saved_at=saved_at,
                 readeck_bookmark_id=story.readeck_bookmark_id,
+                ignored=vis == topics_svc.IGNORED,
+                followed=vis == topics_svc.FOLLOWED,
+                topic_rule_id=rule_id,
                 **videos.get(story.id, {}),
             )
         )
@@ -352,9 +379,43 @@ def _is_read_sql() -> ColumnElement[bool]:
     return func.coalesce(StoryState.is_read, false())
 
 
-def _flag_conditions(filter: str, saved: bool) -> list[ColumnElement[bool]]:
-    """SQL twin of ``_flags`` / ``_saved_flag`` (needs StoryState outer-joined)."""
+def _ignored_sql(user_id: int) -> ColumnElement[bool]:
+    """SQL twin of ``topics.visibility`` == ignored (needs StoryState outer-joined)."""
+    muted = select(StoryRuleMatch.story_id).where(
+        StoryRuleMatch.user_id == user_id, StoryRuleMatch.mode == topics_svc.MODE_MUTE
+    )
+    set_aside = select(StorySetAside.story_id).where(StorySetAside.user_id == user_id)
+    followed = select(StoryRuleMatch.story_id).where(
+        StoryRuleMatch.user_id == user_id, StoryRuleMatch.mode == topics_svc.MODE_FOLLOW
+    )
+    return and_(
+        or_(Story.id.in_(muted), Story.id.in_(set_aside)),
+        Story.id.not_in(followed),
+        StoryState.saved_at.is_(None),
+    )
+
+
+def _followed_sql(user_id: int) -> ColumnElement[bool]:
+    """Stories matching a topic the user follows."""
+    return Story.id.in_(
+        select(StoryRuleMatch.story_id).where(
+            StoryRuleMatch.user_id == user_id, StoryRuleMatch.mode == topics_svc.MODE_FOLLOW
+        )
+    )
+
+
+def _flag_conditions(
+    filter: str, saved: bool, user_id: int | None = None, ignored: str = "hide"
+) -> list[ColumnElement[bool]]:
+    """SQL twin of ``_flags`` / ``_saved_flag`` (needs StoryState outer-joined).
+
+    ``ignored``: hide (default) | include | only — stories muted through Topic Radar."""
     conditions: list[ColumnElement[bool]] = []
+    if user_id is not None:
+        if ignored == "hide":
+            conditions.append(~_ignored_sql(user_id))
+        elif ignored == "only":
+            conditions.append(_ignored_sql(user_id))
     if filter == "unread":
         conditions.append(_is_read_sql().is_(False))
     elif filter == "updated":
@@ -377,6 +438,7 @@ def _filtered_stories(
     reverse: bool,
     since: datetime | None,
     extra: Sequence[ColumnElement[bool]] = (),
+    ignored: str = "hide",
 ) -> Select[Any]:
     """Visible stories of the user, filtered and ordered (published, sources, ...), in SQL.
 
@@ -399,7 +461,11 @@ def _filtered_stories(
         select(Story)
         .outerjoin(stats, stats.c.sid == Story.id)
         .outerjoin(StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id))
-        .where(Story.id.in_(visible), *_flag_conditions(filter, saved), *extra)
+        .where(
+            Story.id.in_(visible),
+            *_flag_conditions(filter, saved, user.id, ignored),
+            *extra,
+        )
     )
     if category:
         query = query.where(Story.category == category)
@@ -463,7 +529,7 @@ def _stories_with_video(feed_ids: Iterable[int]) -> ColumnElement[bool]:
 
 
 def _criteria_conditions(
-    criteria: dict[str, Any], feed_kinds: dict[int, str], now: datetime
+    criteria: dict[str, Any], feed_kinds: dict[int, str], now: datetime, user_id: int
 ) -> list[ColumnElement[bool]] | None:
     """SQL twin of ``story_presets.story_matches`` (needs StoryState outer-joined).
 
@@ -471,6 +537,10 @@ def _criteria_conditions(
     status_ = criteria["status"]
     conditions = _flag_conditions(status_ if status_ in ("unread", "updated") else "all",
                                   status_ == "saved")
+    if criteria.get("followed_only"):
+        conditions.append(_followed_sql(user_id))
+    if criteria.get("hidden_only"):
+        conditions.append(_ignored_sql(user_id))
     if criteria["feed_ids"]:
         conditions.append(_stories_of_feeds(criteria["feed_ids"]))
     if criteria["category_ids"]:
@@ -539,6 +609,11 @@ async def list_stories(
     # a story id does not. Empty when the story is not part of the list.
     before: int | None = Query(default=None, ge=1),
     after: int | None = Query(default=None, ge=1),
+    # Topic Radar: stories muted by a topic rule are hidden by default;
+    # `include` shows them with `ignored: true`, `only` lists just those
+    ignored: str = Query(default="hide", pattern="^(hide|include|only)$"),
+    # Topic Radar: only stories matching one of the user's followed topics
+    followed: bool = False,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> list[StoryListItem]:
@@ -572,10 +647,14 @@ async def list_stories(
         kinds = (
             await _feed_source_kinds(session, user_feed_ids) if criteria["source_kinds"] else {}
         )
-        conditions = _criteria_conditions(criteria, kinds, utcnow())
+        conditions = _criteria_conditions(criteria, kinds, utcnow(), user.id)
         if conditions is None:
             return []
         extra.extend(conditions)
+        if criteria.get("hidden_only"):
+            ignored = "only"
+    if followed:
+        extra.append(_followed_sql(user.id))
     if feed_ids:
         visible_requested = [f for f in feed_ids if f in user_feed_ids]
         if not visible_requested:
@@ -592,6 +671,7 @@ async def list_stories(
         reverse=order == "desc",
         since=since,
         extra=extra,
+        ignored=ignored,
     )
     cursor = before if before is not None else after
     if cursor is not None and limit is not None:
@@ -668,7 +748,7 @@ async def widget_snapshot(
             .outerjoin(
                 StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
             )
-            .where(Story.id.in_(visible))
+            .where(Story.id.in_(visible), ~_ignored_sql(user.id))
         )
     ).all()
     ids = {row[0] for row in rows}
@@ -736,6 +816,8 @@ class StoryCountsOut(BaseModel):
     unread: int
     updated: int
     saved: int
+    ignored: int = 0  # hidden by Topic Radar mute rules (not part of the other counts)
+    followed: int = 0  # unread stories of followed topics (badge of the Followed view)
 
 
 @router.get("/counts")
@@ -753,14 +835,21 @@ async def story_counts(
         Article.feed_id.in_([feed] if feed is not None else user_feed_ids),
         Article.story_id.is_not(None),
     )
-    unread = _is_read_sql().is_(False)
-    updated = and_(StoryState.is_read.is_(True), Story.version > StoryState.read_at_version)
+    hidden = _ignored_sql(user.id)
+    unread = and_(~hidden, _is_read_sql().is_(False))
+    updated = and_(
+        ~hidden, StoryState.is_read.is_(True), Story.version > StoryState.read_at_version
+    )
     query = (
         select(
-            func.count(),
+            func.coalesce(func.sum(case((~hidden, 1), else_=0)), 0),
             func.coalesce(func.sum(case((unread, 1), else_=0)), 0),
             func.coalesce(func.sum(case((updated, 1), else_=0)), 0),
-            func.coalesce(func.sum(case((StoryState.saved_at.is_not(None), 1), else_=0)), 0),
+            func.coalesce(
+                func.sum(case((and_(~hidden, StoryState.saved_at.is_not(None)), 1), else_=0)), 0
+            ),
+            func.coalesce(func.sum(case((hidden, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((and_(unread, _followed_sql(user.id)), 1), else_=0)), 0),
         )
         .select_from(Story)
         .outerjoin(StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id))
@@ -768,8 +857,17 @@ async def story_counts(
     )
     if category:
         query = query.where(Story.category == category)
-    total, n_unread, n_updated, n_saved = (await session.execute(query)).one()
-    return StoryCountsOut(all=total, unread=n_unread, updated=n_updated, saved=n_saved)
+    total, n_unread, n_updated, n_saved, n_ignored, n_followed = (
+        await session.execute(query)
+    ).one()
+    return StoryCountsOut(
+        all=total,
+        unread=n_unread,
+        updated=n_updated,
+        saved=n_saved,
+        ignored=n_ignored,
+        followed=n_followed,
+    )
 
 
 class PresetCountsOut(BaseModel):
@@ -808,18 +906,45 @@ async def preset_counts(
         return bool(p["criteria"] == presets_svc.empty_criteria(p["criteria"]["status"]))
 
     by_status: dict[str, int] = {}
-    if any(only_status(p) for p in presets):
+    followed_count = 0
+    hidden_count = 0
+    if any(
+        only_status(p) or p["id"] in ("followed", "hidden") for p in presets
+    ):
+        hidden = _ignored_sql(user.id)
         unread = _is_read_sql().is_(False)
         updated = and_(StoryState.is_read.is_(True), Story.version > StoryState.read_at_version)
-        total, n_unread, n_updated, n_saved = (
+        total, n_unread, n_updated, n_saved, n_followed, n_hidden = (
             await session.execute(
                 select(
                     func.count(),
-                    func.coalesce(func.sum(case((unread, 1), else_=0)), 0),
-                    func.coalesce(func.sum(case((updated, 1), else_=0)), 0),
+                    func.coalesce(func.sum(case((and_(~hidden, unread), 1), else_=0)), 0),
+                    func.coalesce(func.sum(case((and_(~hidden, updated), 1), else_=0)), 0),
                     func.coalesce(
-                        func.sum(case((StoryState.saved_at.is_not(None), 1), else_=0)), 0
+                        func.sum(
+                            case(
+                                (
+                                    and_(~hidden, StoryState.saved_at.is_not(None)),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
                     ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(~hidden, unread, _followed_sql(user.id)),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(func.sum(case((hidden, 1), else_=0)), 0),
                 )
                 .select_from(Story)
                 .outerjoin(
@@ -828,24 +953,42 @@ async def preset_counts(
                 .where(Story.id.in_(visible))
             )
         ).one()
-        by_status = {"any": total, "unread": n_unread, "updated": n_updated, "saved": n_saved}
+        by_status = {
+            "any": total - n_hidden,
+            "unread": n_unread,
+            "updated": n_updated,
+            "saved": n_saved,
+        }
+        followed_count = n_followed
+        hidden_count = n_hidden
     now = utcnow()
     kinds: dict[int, str] | None = None
     counts: dict[str, int] = {}
     for p in presets:
+        if p["id"] == "followed":
+            counts[p["id"]] = followed_count
+            continue
+        if p["id"] == "hidden":
+            counts[p["id"]] = hidden_count
+            continue
         if only_status(p):
             counts[p["id"]] = by_status[p["criteria"]["status"]]
             continue
         if kinds is None:
             kinds = await _feed_source_kinds(session, user_feed_ids)
-        conditions = _criteria_conditions(p["criteria"], kinds, now)
+        conditions = _criteria_conditions(p["criteria"], kinds, now, user.id)
         if conditions is None:
             counts[p["id"]] = 0
             continue
         counts[p["id"]] = int(
             await session.scalar(
                 select(func.count()).select_from(
-                    joined.where(Story.id.in_(visible), *conditions).subquery()
+                    joined.where(
+                        Story.id.in_(visible),
+                        _ignored_sql(user.id) if p["criteria"].get("hidden_only")
+                        else ~_ignored_sql(user.id),
+                        *conditions,
+                    ).subquery()
                 )
             )
             or 0
@@ -887,7 +1030,7 @@ async def story_facets(
     filtered = (
         select(Story.id.label("sid"), Story.category.label("category"))
         .outerjoin(StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id))
-        .where(*_flag_conditions(filter, saved))
+        .where(*_flag_conditions(filter, saved, user.id))
         .subquery()
     )
     pairs = (
@@ -1047,7 +1190,13 @@ async def story_detail(
         detail_title, detail_summary = await get_or_translate_story(session, story, user_lang)
 
     detail_video = next((_video_fields(a) for a in articles if a.media_kind == "video"), {})
+    detail_vis = (await topics_svc.story_visibility_map(session, user.id, [story.id])).get(
+        story.id, (topics_svc.VISIBLE, None)
+    )[0]
+    radar = await topics_svc.story_radar(session, story.id)
     return StoryDetail(
+        ignored=detail_vis == topics_svc.IGNORED,
+        radar=StoryRadar.model_validate(radar) if radar else None,
         id=story.id,
         title=detail_title,
         summary=detail_summary,
@@ -1393,6 +1542,63 @@ async def mark_unread(
     from app.services.readers.sync import sync_story_read_state_outbound
 
     await sync_story_read_state_outbound(session, user.id, story_id, is_read=False)
+
+
+@router.post("/{story_id}/unhide", status_code=status.HTTP_204_NO_CONTENT)
+async def unhide_story(
+    story_id: int,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    """Show a hidden (muted / set-aside) story again. A later story update may re-match."""
+    await session.execute(
+        delete(StorySetAside).where(
+            StorySetAside.user_id == user.id, StorySetAside.story_id == story_id
+        )
+    )
+    await session.execute(
+        delete(StoryRuleMatch).where(
+            StoryRuleMatch.user_id == user.id,
+            StoryRuleMatch.story_id == story_id,
+            StoryRuleMatch.mode == topics_svc.MODE_MUTE,
+        )
+    )
+    await session.commit()
+
+
+class ReleasedOut(BaseModel):
+    released: int
+
+
+@router.post("/unhide-all")
+async def unhide_all(
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ReleasedOut:
+    """Release every story currently hidden for the user; rules keep applying to new stories."""
+    released = (
+        await session.scalar(
+            select(func.count())
+            .select_from(Story)
+            .outerjoin(
+                StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
+            )
+            .where(_ignored_sql(user.id))
+        )
+    ) or 0
+    followed = select(StoryRuleMatch.story_id).where(
+        StoryRuleMatch.user_id == user.id, StoryRuleMatch.mode == topics_svc.MODE_FOLLOW
+    )
+    await session.execute(delete(StorySetAside).where(StorySetAside.user_id == user.id))
+    await session.execute(
+        delete(StoryRuleMatch).where(
+            StoryRuleMatch.user_id == user.id,
+            StoryRuleMatch.mode == topics_svc.MODE_MUTE,
+            StoryRuleMatch.story_id.not_in(followed),
+        )
+    )
+    await session.commit()
+    return ReleasedOut(released=released)
 
 
 @router.get("/{story_id}/diff")

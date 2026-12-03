@@ -588,7 +588,7 @@ Story presets / "Smart Views" (2026-10-21, Alembic 0024): per-user JSON document
 `GET /api/stories?preset=&feed_ids=` and `sort=saved_at` (`api/presets.py`, `api/stories.py`
 `_criteria_conditions`). **Invariants**: semantics live in `services/story_presets.py` and
 are mirrored (not shared) by the Apple standalone pipeline — both must pass
-`backend/tests/fixtures/story_presets_vectors.json`; the icon catalog (47 keys) has one list
+`backend/tests/fixtures/story_presets_vectors.json`; the icon catalog (48 keys) has one list
 there and one key→glyph map per platform; criteria are AND across types / OR within a list;
 keyword match is accent- and case-insensitive on stored `title + summary` (SQLite UDF
 `ng_norm`, registered in `core/db.py`); validation errors are `422 {detail:{code,message}}`;
@@ -681,3 +681,16 @@ resolution, Takeout CSV). `services/llm_budget.py` + `services/condense.py` repl
 `text[:8000]` truncation with map-reduce condensation sized by `LLM_CONTEXT_TOKENS`.
 `POST /feeds/import-subscriptions` imports Takeout CSV or OPML. Shared vectors for the Swift
 side: `backend/tests/fixtures/youtube_vectors.json`. Tests: `tests/test_youtube.py`.
+
+Topic Radar (2026-11-21, Alembic 0032): users mute/follow whole *topics* (clusters of story centroids,
+`services/topics.py`) via per-user rules that snapshot the topic centroid; "ignored" stories are derived
+(mute rule match, no follow match, not saved), hidden from lists/counts by default (`ignored=` param),
+never marked read and never pushed to reader APIs. Topic discovery is generic (embeddings + one LLM
+label per topic, rule 0 — no keyword lists); the `topic_refresh_sweep` job + `evaluate_story` hook in
+`cluster_article` maintain it. Promotion requires at least `TOPIC_MIN_STORIES`; distinct source
+hosts are metadata only and never an eligibility condition. Tunables are `TOPIC_*` settings.
+Semantics are shared with the Apple
+standalone pipeline through `tests/fixtures/topic_vectors.json`. Typed topics (`/topic-rules/custom`, `manual` stars with negative id), PATCH rule mode and `stories?followed=true` are documented in SPEC.md. Topic groups (Alembic 0033, `topic_group` table, `Topic.group_id`, `TopicRule.source_group_id`, `TOPIC_GROUP_*` settings): the sweep regroups topics into ~6–12 "galaxies" at the 0.60 average-linkage threshold (`group_topics`). After labels are available, equal normalized names (case/diacritics/space/punctuation ignored) merge transitively regardless of cosine; the oldest matching ID survives, rules redirect to it, and members/centroid/counts are recomputed. Group rules match live against member-topic centroids, `/topic-groups*` endpoints and `/topics?group=|manual_only=` serve the two-level `/ai` constellation; the `_LEGACY_STAMPS` entry in `main.py` covers `topic_rule.source_group_id`. Rule expiry never releases muted stories in a burst: they go to `story_set_aside` (Alembic 0034, own `_LEGACY_STAMPS` entry, purged by retention) and stay ignored until `/stories/{id}/unhide` / `/stories/unhide-all`; `DELETE /topic-rules/{id}?keep_hidden=` and `POST /topic-rules/{id}/remove` choose per removal. See SPEC.md "Topic Radar" and
+`docs/TOPIC_RADAR_PLAN.md`. `topic_rule.source_kind` is the persisted manual/topic/group/orphan
+origin; never classify a rule as "My topics" from null source IDs alone.
+

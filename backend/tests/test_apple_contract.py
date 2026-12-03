@@ -137,6 +137,7 @@ def test_story_list_detail_revision_and_feed_options(live: httpx.Client) -> None
         "readeck_bookmark_id": None,
         "video_id": None, "media_kind": None, "video_url": None, "video_embed_url": None,
         "video_provider": None, "video_duration": None,
+        "ignored": False, "followed": False, "topic_rule_id": None,
     }
     detail = live.get("/api/stories/1").json()
     assert set(detail) == {
@@ -144,7 +145,8 @@ def test_story_list_detail_revision_and_feed_options(live: httpx.Client) -> None
         "first_seen_at", "last_updated_at", "published_at", "is_read",
         "updated_since_read", "saved", "saved_at", "articles", "revisions",
         "readeck_bookmark_id", "video_id", "media_kind", "video_url", "video_embed_url",
-        "video_provider", "video_duration",
+        "video_provider", "video_duration", "ignored",
+        "radar",
     }
     assert detail["revisions"] == [
         {"version": 1, "summary": "Original RSS facts.", "created_at": STAMP},

@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,7 @@ async def test_empty_db_migrated_from_scratch(engine_url: str, tmp_path) -> None
     assert _version(path) is not None  # stamped at head by the migrations
     assert "image_url" in _columns(path, "story")
     assert "image_url" in _columns(path, "article")
+    assert "source_kind" in _columns(path, "topic_rule")
 
 
 async def test_legacy_create_all_db_stamped_and_upgraded(
@@ -90,6 +92,14 @@ async def test_legacy_create_all_db_stamped_and_upgraded(
     # 0028 (article translation cache) later still
     # 0029 (listen position) later again, 0030 (validity stamps) with it
     # 0031 (user.ui_language) after that
+    # 0032 (Topic Radar tables) after that, 0033 (topic groups) with it
+    # 0034 (story_set_aside), then 0035 (persisted Topic Rule origin)
+    sync_conn.execute("ALTER TABLE topic_rule DROP COLUMN source_kind")
+    for table in (
+        "story_set_aside", "topic_group", "topic_feedback", "story_rule_match",
+        "topic_rule", "story_topic", "topic",
+    ):
+        sync_conn.execute(f"DROP TABLE {table}")
     sync_conn.execute("ALTER TABLE user DROP COLUMN ui_language")
     sync_conn.execute("DROP TABLE listen_position")
     sync_conn.execute("DROP TABLE article_translation")
@@ -168,6 +178,60 @@ async def test_already_at_head_is_noop(engine_url: str, tmp_path) -> None:
     # Second run: same version, no error
     await _ensure_schema_and_seed()
     assert _version(tmp_path / "auto.db") == version
+
+
+async def test_topic_rule_origin_backfill_preserves_provenance(
+    engine_url: str, tmp_path
+) -> None:
+    db.init_engine(engine_url)
+    engine = db.get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await engine.dispose()
+
+    path = tmp_path / "auto.db"
+    conn = sqlite3.connect(path)
+    stamp = datetime.now(UTC).isoformat()
+    for rule_id in (1, 2, 3):
+        conn.execute(
+            """
+            INSERT INTO topic_rule
+                (id, user_id, mode, label, centroid, embed_model, threshold,
+                 source_kind, source_topic_id, source_group_id, until_fade,
+                 expires_at, created_at)
+            VALUES (?, 1, 'follow', 'rule', X'00', '', 0.5, 'manual',
+                    NULL, NULL, 1, NULL, ?)
+            """,
+            (rule_id, stamp),
+        )
+    conn.execute(
+        """
+        INSERT INTO activity_log (ts, level, component, action, detail)
+        VALUES (?, 'info', 'topics', 'rule_created',
+                '{"rule_id": 1, "topic_id": 42, "manual": false}')
+        """,
+        (stamp,),
+    )
+    conn.execute(
+        """
+        INSERT INTO activity_log (ts, level, component, action, detail)
+        VALUES (?, 'info', 'topics', 'rule_created',
+                '{"rule_id": 2, "manual": true}')
+        """,
+        (stamp,),
+    )
+    conn.execute("ALTER TABLE topic_rule DROP COLUMN source_kind")
+    conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+    conn.execute("INSERT INTO alembic_version (version_num) VALUES ('0034_story_set_aside')")
+    conn.commit()
+    conn.close()
+    db.init_engine(engine_url)
+
+    await _ensure_schema_and_seed()
+    conn = sqlite3.connect(path)
+    kinds = dict(conn.execute("SELECT id, source_kind FROM topic_rule"))
+    conn.close()
+    assert kinds == {1: "topic", 2: "manual", 3: "orphan"}
 
 
 async def _seed_check(engine_url: str) -> None:

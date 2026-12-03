@@ -64,12 +64,29 @@ def _custom(**kw: Any) -> dict[str, Any]:
 def test_defaults_and_icon_catalog_match_vectors() -> None:
     assert sp.default_presets() == VECTORS["defaults"]
     assert list(sp.ICON_CATALOG) == VECTORS["icon_catalog"]
-    assert len(VECTORS["icon_catalog"]) == 47
+    assert len(VECTORS["icon_catalog"]) == 48
     by_id = {p["id"]: p for p in VECTORS["defaults"]}
     assert (by_id["unread"]["sort"], by_id["unread"]["order"]) == ("published", "asc")
     assert (by_id["updated"]["sort"], by_id["updated"]["order"]) == ("sources", "desc")
     assert (by_id["saved"]["sort"], by_id["saved"]["order"]) == ("saved_at", "desc")
     assert (by_id["all"]["sort"], by_id["all"]["order"]) == ("published", "desc")
+
+
+def test_legacy_followed_icon_migrates_to_radar_scope() -> None:
+    stored = [*sp.default_presets()]
+    stored = [p for p in stored if p["id"] != "hidden"]
+    next(p for p in stored if p["id"] == "followed")["icon"] = "star"
+    loaded = sp.load_presets(sp.dump_presets(stored))
+    assert next(p for p in loaded if p["id"] == "followed")["icon"] == "scope"
+    assert next(p for p in loaded if p["id"] == "hidden")["enabled"] is False
+
+
+def test_existing_disabled_hidden_preset_stays_disabled() -> None:
+    stored = sp.default_presets()
+    hidden = next(p for p in stored if p["id"] == "hidden")
+    hidden["enabled"] = False
+    loaded = sp.load_presets(sp.dump_presets(stored))
+    assert next(p for p in loaded if p["id"] == "hidden")["enabled"] is False
 
 
 def test_keyword_normalisation_vectors() -> None:
@@ -185,7 +202,9 @@ async def test_default_presets_order_lists_and_counts(
     assert _ids(await client.get("/api/stories?preset=saved")) == [6, 4, 3] == expected["saved"]
     assert _ids(await client.get("/api/stories?preset=all")) == expected["all"]
     counts = (await client.get("/api/stories/preset-counts")).json()["counts"]
-    assert counts == {k: len(v) for k, v in expected.items()}
+    assert counts == {
+        k: len(v) for k, v in expected.items() if k != "hidden"
+    }
 
 
 async def test_include_read_and_cursor_paging(client: AsyncClient, db_session, fixed_now) -> None:
@@ -247,8 +266,10 @@ async def test_get_defaults_not_persisted_and_roundtrip(client: AsyncClient) -> 
     r = await _put(client, presets, last_preset_id="c1", compact=True)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert [p["id"] for p in out["presets"]] == ["c1", "all", "unread", "updated", "saved"]
-    assert [p["position"] for p in out["presets"]] == [0, 1, 2, 3, 4]
+    assert [p["id"] for p in out["presets"]] == [
+        "c1", "all", "unread", "updated", "saved", "followed", "hidden"
+    ]
+    assert [p["position"] for p in out["presets"]] == [0, 1, 2, 3, 4, 5, 6]
     assert out["presets"][0]["criteria"]["query"] == "garage"
     assert out["last_preset_id"] == "c1" and out["compact"] is True
     assert (await client.get("/api/me/presets")).json() == out
@@ -286,7 +307,9 @@ async def test_reset_scopes(client: AsyncClient) -> None:
 
     r = await client.post("/api/me/presets/reset", json={"scope": "builtin"})
     out = r.json()
-    assert [p["id"] for p in out["presets"]] == ["all", "unread", "updated", "saved", "c1"]
+    assert [p["id"] for p in out["presets"]] == [
+        "all", "unread", "updated", "saved", "followed", "hidden", "c1"
+    ]
     assert out["presets"][1] == {**VECTORS["defaults"][1]}
     assert out["last_preset_id"] == "c1" and out["compact"] is True
 
@@ -324,7 +347,7 @@ async def test_presets_are_per_user_and_hidden_feeds_are_dropped(
     mine = _custom(criteria=_criteria({"feed_ids": [1, 99]}))
     await _put(client, [*sp.default_presets(), mine])
     out = (await client.get("/api/me/presets")).json()
-    assert out["presets"][-1]["criteria"]["feed_ids"] == [1]  # 99 is not subscribed → dropped
+    assert next(p for p in out["presets"] if p["id"] == "c1")["criteria"]["feed_ids"] == [1]
 
     await client.post("/api/auth/logout")
     await client.post("/api/auth/login", json={"username": "reader", "password": "readerpass1"})
@@ -332,7 +355,7 @@ async def test_presets_are_per_user_and_hidden_feeds_are_dropped(
     assert other == {"presets": VECTORS["defaults"], "last_preset_id": None, "compact": False}
     assert (await client.get("/api/stories?preset=c1")).status_code == 404
     assert (await client.get("/api/stories/preset-counts")).json()["counts"] == {
-        k: 0 for k in VECTORS["default_preset_results"]
+        k: 0 for k in VECTORS["default_preset_results"] if k != "hidden"
     }
 
 

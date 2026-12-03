@@ -1,4 +1,6 @@
 {
   "label": "Story views",
-  "itemCount": "{name}, {count}"
+  "itemCount": "{name}, {count}",
+  "followed": "Followed",
+  "hidden": "Hidden"
 }

@@ -6,7 +6,7 @@ import type {
   StoryPreset
 } from './types';
 
-export const BUILTIN_IDS = ['all', 'unread', 'updated', 'saved'] as const;
+export const BUILTIN_IDS = ['all', 'unread', 'updated', 'saved', 'followed', 'hidden'] as const;
 export const MAX_LABEL = 40;
 export const MAX_QUERY = 200;
 export const MAX_PRESETS = 200;
@@ -15,7 +15,9 @@ const BUILTIN_NAMES: Record<string, string> = {
   all: 'All',
   unread: 'Unread',
   updated: 'Updated',
-  saved: 'Saved'
+  saved: 'Saved',
+  followed: 'Followed',
+  hidden: 'Hidden'
 };
 
 export const SORT_LABELS: Record<PresetSort, string> = {
@@ -26,7 +28,10 @@ export const SORT_LABELS: Record<PresetSort, string> = {
 };
 
 export function emptyCriteria(): PresetCriteria {
-  return { status: 'any', feed_ids: [], category_ids: [], source_kinds: [], query: null, max_age_days: null };
+  return {
+    status: 'any', feed_ids: [], category_ids: [], source_kinds: [], query: null,
+    max_age_days: null, followed_only: false, hidden_only: false
+  };
 }
 
 function builtin(
@@ -35,7 +40,10 @@ function builtin(
   status: PresetCriteria['status'],
   sort: PresetSort,
   order: PresetOrder,
-  position: number
+  position: number,
+  followedOnly = false,
+  hiddenOnly = false,
+  enabled = true
 ): StoryPreset {
   return {
     id,
@@ -43,12 +51,14 @@ function builtin(
     label: null,
     icon,
     display: 'icon+label',
-    enabled: true,
+    enabled,
     position,
     sort,
     order,
     show_count: true,
-    criteria: { ...emptyCriteria(), status }
+    criteria: {
+      ...emptyCriteria(), status, followed_only: followedOnly, hidden_only: hiddenOnly
+    }
   };
 }
 
@@ -58,7 +68,9 @@ export function defaultPresets(): StoryPreset[] {
     builtin('all', 'list', 'any', 'published', 'desc', 0),
     builtin('unread', 'circle-dot', 'unread', 'published', 'asc', 1),
     builtin('updated', 'refresh', 'updated', 'sources', 'desc', 2),
-    builtin('saved', 'bookmark', 'saved', 'saved_at', 'desc', 3)
+    builtin('saved', 'bookmark', 'saved', 'saved_at', 'desc', 3),
+    builtin('followed', 'scope', 'unread', 'published', 'asc', 4, true),
+    builtin('hidden', 'eye-off', 'any', 'updated', 'desc', 5, false, true, false)
   ];
 }
 
@@ -80,6 +92,18 @@ export function sortedPresets(list: StoryPreset[]): StoryPreset[] {
 
 export function enabledPresets(list: StoryPreset[]): StoryPreset[] {
   return sortedPresets(list).filter((p) => p.enabled);
+}
+
+export function visiblePresets(
+  list: StoryPreset[],
+  counts: Record<string, number | undefined>
+): StoryPreset[] {
+  return enabledPresets(list).filter(
+    (preset) =>
+      !['followed', 'hidden'].includes(preset.id)
+      || counts[preset.id] === undefined
+      || counts[preset.id]! > 0
+  );
 }
 
 /** Active preset on load: last used, else the legacy story_filter, else the first enabled. */
@@ -124,13 +148,15 @@ export function adjustSavedCounts(
 }
 
 export interface ListQuery {
-  preset: string;
+  preset?: string;
   sort?: PresetSort;
   order?: PresetOrder;
   category?: string;
   feedId?: number;
   /** Drop the read-status criterion so already-read stories stay reachable. */
   includeRead?: boolean;
+  /** Topic Radar: `only` lists just the stories hidden by mute rules. */
+  ignored?: 'only';
   /** Cursor paging: the `limit` stories right before this story id (needs `limit`). */
   before?: number;
   limit?: number;
@@ -143,12 +169,14 @@ export function supportsHistory(p: StoryPreset | null, sort: PresetSort): boolea
 
 /** Query string of GET /stories — overrides are sent only when the user set them. */
 export function storiesQuery(q: ListQuery): URLSearchParams {
-  const params = new URLSearchParams({ preset: q.preset });
+  const params = new URLSearchParams();
+  if (q.preset) params.set('preset', q.preset);
   if (q.sort) params.set('sort', q.sort);
   if (q.order) params.set('order', q.order);
   if (q.category) params.set('category', q.category);
   if (q.feedId) params.set('feed', String(q.feedId));
   if (q.includeRead) params.set('include_read', 'true');
+  if (q.ignored) params.set('ignored', q.ignored);
   if (q.before) params.set('before', String(q.before));
   if (q.limit) params.set('limit', String(q.limit));
   return params;

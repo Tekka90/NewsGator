@@ -240,6 +240,10 @@ export interface StoryListItem {
   video_embed_url: string | null;
   video_provider: VideoProvider | null;
   video_duration: number | null;
+  /** Topic Radar: hidden by a mute rule / matches a follow rule (absent on old servers). */
+  ignored?: boolean;
+  followed?: boolean;
+  topic_rule_id?: number | null;
 }
 
 /** Merge/move candidate from the proximity-ranked endpoints
@@ -298,7 +302,14 @@ export interface StoryRevision {
   created_at: string;
 }
 
+export interface RadarRef {
+  id: number;
+  label: string;
+  score: number | null;
+}
+
 export interface StoryDetail extends StoryListItem {
+  radar?: { topic: RadarRef; group: RadarRef | null } | null;
   first_seen_at: string;
   articles: StoryArticle[];
   revisions: StoryRevision[];
@@ -320,6 +331,8 @@ export interface PresetCriteria {
   source_kinds: PresetSourceKind[];
   query: string | null;
   max_age_days: number | null;
+  followed_only: boolean;
+  hidden_only: boolean;
 }
 
 export interface StoryPreset {
@@ -345,4 +358,72 @@ export interface PresetsDoc {
 
 export interface PresetFacets {
   categories: { key: string; count: number }[];
+}
+
+// --- Topic Radar (GET /api/topics, /api/topic-rules) ---
+
+export type TopicMode = 'mute' | 'follow';
+export type TopicDuration = 'fade' | '7d' | '30d' | 'forever';
+
+export interface Topic {
+  id: number;
+  label: string;
+  description: string;
+  story_count: number;
+  source_count: number;
+  unread_count: number;
+  covered_story_count?: number;
+  covered_unread_count?: number;
+  recent_count: number;
+  last_story_at: string | null;
+  /** topic group (galaxy) it belongs to; null for typed topics (absent on old servers) */
+  group_id?: number | null;
+  rule: { id: number; mode: TopicMode } | null;
+  followed_topic_count?: number;
+  muted_topic_count?: number;
+  /** user-typed topic (negated rule id as `id`; remove it via its rule) */
+  manual?: boolean;
+  /** 3D constellation coordinates in [-1, 1] (only with `?all=true`). */
+  position?: [number, number, number] | null;
+}
+
+export interface TopicPreview {
+  would_hide_unread: number;
+  samples: { id: number; title: string }[];
+}
+
+export interface TopicRule {
+  id: number;
+  mode: TopicMode;
+  label: string;
+  topic_id: number | null;
+  /** set for a rule on a whole topic group */
+  group_id?: number | null;
+  until_fade: boolean;
+  expires_at: string | null;
+  created_at: string;
+  matched_stories: number;
+  hidden_unread: number;
+  /** stories this (mute) rule currently hides; absent on older servers */
+  hidden_count?: number;
+}
+
+/** GET /api/topic-groups: one "galaxy" of related topics. */
+export interface TopicGroup {
+  id: number;
+  label: string;
+  description: string;
+  topic_count: number;
+  story_count: number;
+  unread_count: number;
+  /** Additive activity data used for Radar ordering; absent on older servers. */
+  recent_count?: number;
+  /** Last story update in the group; absent on older servers. */
+  last_story_at?: string | null;
+  /** 0-359, (id * 137) % 360 */
+  hue: number;
+  position: [number, number, number];
+  rule: { id: number; mode: TopicMode; until_fade: boolean; expires_at: string | null } | null;
+  followed_topic_count?: number;
+  muted_topic_count?: number;
 }

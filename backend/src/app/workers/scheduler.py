@@ -1,6 +1,6 @@
 """APScheduler worker: feed polling, freeze sweep, nightly retention."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
@@ -54,6 +54,15 @@ async def freeze_sweep() -> None:
         break
 
 
+async def topic_refresh_sweep() -> None:
+    """Discover/fade topics and expire user mute/follow rules (Topic Radar)."""
+    from app.services.topics import refresh_topics
+
+    async for session in get_session():
+        await refresh_topics(session)
+        break
+
+
 async def llm_backlog_sweep() -> None:
     """Requeue unclustered articles stuck mid-pipeline (LLM failure, crash recovery).
 
@@ -95,6 +104,16 @@ def start_scheduler() -> None:
         id="llm_backlog_sweep",
         max_instances=1,
         coalesce=True,
+    )
+    scheduler.add_job(
+        topic_refresh_sweep,
+        trigger="interval",
+        minutes=settings.topic_refresh_minutes,
+        id="topic_refresh_sweep",
+        max_instances=1,
+        coalesce=True,
+        # Build topics from the existing archive right after startup instead of an hour later.
+        next_run_time=datetime.now(UTC) + timedelta(seconds=30),
     )
     scheduler.add_job(
         mail_poll_sweep,
