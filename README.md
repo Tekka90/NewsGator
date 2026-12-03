@@ -42,6 +42,15 @@ philosophy behind it, and how it feels to use.
   and order the buttons above the story list, add custom views (feeds, categories,
   source kinds, keyword, max age), each with its own icon, sort key and direction.
   Defaults: Unread lists oldest first and Updated lists most sources first.
+- **Topic Radar — mute or follow whole topics** — stories are grouped (by embedding
+  similarity, no keyword lists) into **topics** and larger **galaxies**, each named by
+  the LLM in your language. The Radar page (`/ai`) shows them with story and unread
+  counts. **Mute** a topic (until it fades, 7 days, 30 days or forever) and its stories
+  stop counting as unread — they stay reachable through the hidden list, and "Not about
+  this" feedback tightens a rule. **Follow** a topic to surface its stories and get a
+  *Followed* view; follow always beats mute, and saved stories are never hidden. You can
+  also follow or mute a free-text subject ("typed topics"). Rules are per user, and
+  tunable with the `TOPIC_*` settings (`TOPICS_ENABLED` turns it off).
 - **Ask your archive** — a built-in chatbot answers questions across everything
   you've loaded (RAG): your question is embedded and matched against story
   centroids, the top story summaries ground the answer, and cited stories are
@@ -62,9 +71,9 @@ philosophy behind it, and how it feels to use.
 | --- | --- | --- |
 | ![Mac stories view](docs/assets/shots/app-mac-stories.jpg) | ![iPhone stories view](docs/assets/shots/app-iphone-stories.jpg) | ![Mac story detail](docs/assets/shots/app-mac-story-detail.jpg) |
 
-| Mac — Activity | Web app — LLM usage |
-| --- | --- |
-| ![Mac activity view](docs/assets/shots/app-mac-activity.jpg) | ![Web app LLM usage](docs/assets/shots/app-web-usage.jpg) |
+| Mac — Activity | Mac — Topic Radar | Web app — LLM usage |
+| --- | --- | --- |
+| ![Mac activity view](docs/assets/shots/app-mac-activity.jpg) | ![Mac Topic Radar](docs/assets/shots/app-mac-radar.jpg) | ![Web app LLM usage](docs/assets/shots/app-web-usage.jpg) |
 
 See [SPEC.md](SPEC.md) for the normative spec.
 
