@@ -1,0 +1,63 @@
+name: Helm chart
+
+on:
+  workflow_dispatch:
+  # Called by docker-publish.yml once a release image is on Docker Hub.
+  workflow_call:
+    inputs:
+      image-tag:
+        description: Image tag to install instead of the chart appVersion (e.g. 1.9.0)
+        type: string
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - helm/**
+      - ct.yaml
+      - chart-schema.yaml
+      - lintconf.yaml
+      - .github/workflows/helm.yml
+  pull_request:
+    paths:
+      - helm/**
+      - ct.yaml
+      - chart-schema.yaml
+      - lintconf.yaml
+      - .github/workflows/helm.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-test:
+    name: Lint and install (kind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: azure/setup-helm@v4
+
+      - uses: helm/chart-testing-action@v2
+
+      - name: Lint chart
+        run: ct lint --config ct.yaml --target-branch "${{ github.event.repository.default_branch }}" --all
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+
+      - name: Install chart with every ci/*-values.yaml
+        env:
+          TAG: ${{ inputs.image-tag }}
+        run: |
+          extra=()
+          if [[ -n "$TAG" ]]; then
+            extra=(--helm-extra-set-args "--set=image.tag=${TAG}")
+          fi
+          ct install --config ct.yaml --target-branch "${{ github.event.repository.default_branch }}" --all "${extra[@]}"
+
