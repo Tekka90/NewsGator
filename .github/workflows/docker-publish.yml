@@ -91,6 +91,8 @@ jobs:
     if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     permissions:
       contents: read
       packages: write
@@ -146,3 +148,13 @@ jobs:
           subject-name: index.docker.io/${{ env.IMAGE }}
           subject-digest: ${{ steps.inspect.outputs.digest }}
           push-to-registry: true
+
+  helm-test:
+    name: Test Helm chart against the released image
+    if: github.event_name == 'release'
+    needs: merge
+    permissions:
+      contents: read
+    uses: ./.github/workflows/helm.yml
+    with:
+      image-tag: ${{ needs.merge.outputs.version }}
