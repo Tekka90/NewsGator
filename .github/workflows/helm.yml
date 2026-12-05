@@ -45,17 +45,6 @@ jobs:
 
       - uses: helm/chart-testing-action@v2
 
-      - name: Check appVersion matches the released image
-        if: inputs.image-tag != ''
-        env:
-          TAG: ${{ inputs.image-tag }}
-        run: |
-          app=$(yq '.appVersion' helm/newsgator/Chart.yaml)
-          if [[ "$app" != "$TAG" ]]; then
-            echo "::error::Chart appVersion ($app) does not match the released image ($TAG). Bump helm/newsgator/Chart.yaml."
-            exit 1
-          fi
-
       - name: Lint chart
         run: ct lint --config ct.yaml --target-branch "${{ github.event.repository.default_branch }}" --all
 

@@ -158,3 +158,22 @@ jobs:
     uses: ./.github/workflows/helm.yml
     with:
       image-tag: ${{ needs.merge.outputs.version }}
+
+  helm-publish:
+    name: Attach the versioned Helm chart to the release
+    needs: [merge, helm-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4
+      - name: Package chart with the release version
+        env:
+          VERSION: ${{ needs.merge.outputs.version }}
+        run: helm package helm/newsgator --version "$VERSION" --app-version "$VERSION"
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" newsgator-*.tgz --clobber
