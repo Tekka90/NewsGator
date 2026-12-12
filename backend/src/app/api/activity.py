@@ -5,20 +5,78 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_user
+from app.api.deps import admin_user, current_user
 from app.core.config import settings
 from app.core.db import get_session
-from app.models import ActivityEvent, Article, Feed, User
-from app.services import activity, llmtrace
+from app.models import ActivityEvent, Article, Feed, Setting, User
+from app.services import activity, llm_client, llmtrace
 from app.services.process import queue_depth
 
 router = APIRouter(prefix="/activity", tags=["activity"])
+
+
+class LLMPauseOut(BaseModel):
+    paused: bool
+    env_locked: bool  # LLM_PAUSED is set in the environment: read-only at runtime
+    llm_queue_depth: int
+
+
+class LLMPauseIn(BaseModel):
+    paused: bool
+
+
+def _pause_state() -> LLMPauseOut:
+    from app.api.settings import _env_raw
+
+    return LLMPauseOut(
+        paused=llm_client.is_paused(),
+        env_locked=_env_raw("llm_paused") is not None,
+        llm_queue_depth=queue_depth(),
+    )
+
+
+@router.get("/llm-pause")
+async def get_llm_pause(user: User = Depends(current_user)) -> LLMPauseOut:
+    """Whether LLM processing is paused (any user — the GUIs show a banner)."""
+    return _pause_state()
+
+
+@router.put("/llm-pause")
+async def set_llm_pause(
+    body: LLMPauseIn,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(get_session),
+) -> LLMPauseOut:
+    """Pause/resume every request to the LLM server (maintenance mode). Persisted
+    as the `llm_paused` DB override so it survives restarts."""
+    from app.api.settings import _env_raw
+
+    if _env_raw("llm_paused") is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "LLM_PAUSED is set via environment variable and cannot be changed at runtime",
+        )
+    if llm_client.is_paused() != body.paused:
+        row = await session.get(Setting, "llm_paused")
+        if row is None:
+            session.add(Setting(key="llm_paused", value=str(body.paused)))
+        else:
+            row.value = str(body.paused)
+        settings.llm_paused = body.paused
+        await activity.emit(
+            session,
+            "llm",
+            "llm_paused" if body.paused else "llm_resumed",
+            {"by": user.username, "paused": body.paused},
+        )
+        await session.commit()
+    return _pause_state()
 
 # Pipeline states in execution order (invariant 7)
 _PIPELINE_STATES = ["fetched", "fulltext", "summarized", "embedded", "clustered"]
@@ -56,6 +114,7 @@ async def recent(
             for e in reversed(rows)
         ],
         "llm_queue_depth": queue_depth(),
+        "llm_paused": llm_client.is_paused(),
     }
 
 
@@ -117,6 +176,7 @@ async def pipeline(
         "in_flight": len(in_flight),
         "truncated": truncated,
         "llm_queue_depth": queue_depth(),
+        "llm_paused": llm_client.is_paused(),
     }
 
 
@@ -139,7 +199,8 @@ async def stream(user: User = Depends(current_user)) -> StreamingResponse:
     async def gen() -> AsyncIterator[str]:
         q = activity.subscribe()
         try:
-            yield f"event: hello\ndata: {json.dumps({'llm_queue_depth': queue_depth()})}\n\n"
+            hello = {"llm_queue_depth": queue_depth(), "llm_paused": llm_client.is_paused()}
+            yield f"event: hello\ndata: {json.dumps(hello)}\n\n"
             while True:
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=25)

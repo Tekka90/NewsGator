@@ -6,6 +6,7 @@ The server is external (oMLX/Ollama/llama.cpp/LM Studio…); only base URLs/mode
 are configured here.
 """
 
+import asyncio
 import json
 import time
 from contextvars import ContextVar
@@ -20,6 +21,36 @@ from app.services import llmtrace
 
 class LLMError(RuntimeError):
     pass
+
+
+class LLMPausedError(RuntimeError):
+    """Raised instead of contacting the LLM server while processing is paused.
+
+    Deliberately NOT an LLMError: many call sites catch LLMError and degrade
+    (fallback clustering, heuristic mail extraction). A pause is not an outage —
+    it must propagate so nothing is decided without the model; the work stays
+    queued and resumes later (invariant 7).
+    """
+
+    def __init__(self) -> None:
+        super().__init__("LLM processing is paused by an administrator")
+
+
+def is_paused() -> bool:
+    """True while an admin has paused every request to the external LLM server."""
+    return bool(settings.llm_paused)
+
+
+def ensure_not_paused() -> None:
+    if is_paused():
+        raise LLMPausedError
+
+
+async def wait_until_resumed(poll_s: float = 1.0) -> None:
+    """Block a background worker while paused (polls: the flag may be flipped by env
+    reload, the dedicated endpoint, or the generic settings PATCH)."""
+    while is_paused():  # noqa: ASYNC110 - the flag has several writers, so poll
+        await asyncio.sleep(poll_s)
 
 
 # Token usage of the most recent call in the CURRENT async task (None when the
@@ -81,6 +112,7 @@ async def chat_json(
 ) -> tuple[dict[str, Any], int]:
     """Chat completion expecting a JSON object. Validates + retries once on
     parse failure (SPEC §8). Returns (parsed_json, latency_ms)."""
+    ensure_not_paused()
     start = time.monotonic()
     last_usage.set(None)
     trace = llmtrace.begin_chat(model or settings.llm_model, system, user)
@@ -144,6 +176,7 @@ async def chat_text(
     content. Traced and usage-captured exactly like chat_json so tests keep
     monkeypatching the module seams.
     """
+    ensure_not_paused()
     start = time.monotonic()
     last_usage.set(None)
     trace = llmtrace.begin_chat(model or settings.llm_model, system, user)
@@ -173,6 +206,7 @@ async def chat_text(
 
 async def embed(texts: list[str], *, model: str | None = None) -> list[list[float]]:
     """Embeddings for a batch of texts."""
+    ensure_not_paused()
     last_usage.set(None)
     trace = llmtrace.begin_embed(model or settings.embed_model, texts)
     start = time.monotonic()

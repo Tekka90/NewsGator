@@ -76,7 +76,13 @@ async def stop_worker() -> None:
 async def _run_worker() -> None:
     global _in_flight
     while True:
+        await llm_client.wait_until_resumed()
         article_id = await _queue.get()
+        if llm_client.is_paused():
+            # Paused while waiting for work: put it back untouched.
+            _queue.task_done()
+            _queue.put_nowait(article_id)
+            continue
         _queued_ids.discard(article_id)
         _in_flight += 1
         activity.broadcast_queue(queue_depth())
@@ -84,6 +90,9 @@ async def _run_worker() -> None:
             async for session in get_session():
                 await process_article(session, article_id)
                 break
+        except llm_client.LLMPausedError:
+            # Paused mid-article: progress is persisted per stage, so re-queue it.
+            enqueue_article(article_id)
         except TimeoutError:
             async for session in get_session():
                 await activity.emit(

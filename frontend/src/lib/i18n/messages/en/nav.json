@@ -7,5 +7,6 @@
   "activity": "Activity",
   "usage": "Usage",
   "settings": "Settings",
-  "logout": "Log out"
+  "logout": "Log out",
+  "llmPaused": "Processing is paused — the AI server is in maintenance. New articles keep arriving and are queued; summaries resume automatically afterwards."
 }

@@ -18,7 +18,7 @@ from app.api.schemas import MailAccountIn, MailAccountOut, MailAccountPatch
 from app.core.config import settings
 from app.core.db import get_session
 from app.models import MailAccount, User
-from app.services import activity, mailnews
+from app.services import activity, llm_client, mailnews
 
 router = APIRouter(
     prefix="/mail-accounts", tags=["mail"], dependencies=[Depends(current_user)]
@@ -215,6 +215,11 @@ async def poll_account_now(
     account = await _own_account(session, account_id, user)
     if not account.is_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Account is disabled")
+    if llm_client.is_paused():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            {"code": "llm_paused", "message": "LLM processing is paused"},
+        )
     # One poll at a time per account: the button re-enables after the search
     # phase while processing runs in the background for minutes — a second
     # click would redo the same messages (watermark not yet advanced).

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { currentUser } from '$lib/stores';
+  import { currentUser, llmPaused } from '$lib/stores';
   import { api, authHeaders, streamUrl } from '$lib/api';
   import type { LLMInteraction, PipelineRow } from '$lib/types';
   import { t, fmt } from '$lib/i18n';
@@ -26,6 +26,32 @@
   let reprocessing = $state<number | null>(null);
   let llmInteractions = $state<LLMInteraction[]>([]);
   let llmTraceEnabled = $state(false);
+
+  let pauseEnvLocked = $state(false);
+  let pauseBusy = $state(false);
+
+  async function loadPause() {
+    try {
+      const s = await api.activity.llmPause();
+      $llmPaused = s.paused;
+      pauseEnvLocked = s.env_locked;
+    } catch {
+      /* banner state also arrives over SSE */
+    }
+  }
+
+  async function togglePause() {
+    pauseBusy = true;
+    try {
+      const s = await api.activity.setLlmPause(!$llmPaused);
+      $llmPaused = s.paused;
+      pauseEnvLocked = s.env_locked;
+    } catch {
+      await loadPause();
+    } finally {
+      pauseBusy = false;
+    }
+  }
 
   async function reprocess(articleId: number) {
     reprocessing = articleId;
@@ -72,6 +98,7 @@
       queueDepth = body.llm_queue_depth;
     }
     await loadPipeline();
+    await loadPause();
     const llmRes = await fetch('/api/activity/llm', {
       credentials: 'include',
       headers: authHeaders()
@@ -148,7 +175,17 @@
 
 <div class="card status">
   <span>{$t('activity.queueLabel')} <strong>{queueDepth}</strong> {$t('activity.queueWaiting', { count: queueDepth })}</span>
+  {#if $llmPaused}<span class="pausedtag">⏸ {$t('activity.pausedTitle')}</span>{/if}
   <span class="spacer"></span>
+  {#if $currentUser?.is_admin}
+    <button
+      onclick={togglePause}
+      disabled={pauseBusy || pauseEnvLocked}
+      title={pauseEnvLocked ? $t('activity.pauseEnvLocked') : $t('activity.pauseHint')}
+    >
+      {$llmPaused ? '▶ ' + $t('activity.resumeAction') : '⏸ ' + $t('activity.pauseAction')}
+    </button>
+  {/if}
   <select bind:value={componentFilter}>
     <option value="">{$t('activity.allComponents')}</option>
     {#each ['ingest', 'fulltext', 'llm', 'cluster', 'retention'] as c}
@@ -291,6 +328,7 @@
   .dot.on { background: #2a2; }
   .status { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
   .spacer { flex: 1; }
+  .pausedtag { color: var(--gator-gold); font-weight: 600; }
   h2 { font-size: 1.05rem; margin-top: 0; }
   /* pipeline table is wider than a phone screen — scroll it horizontally */
   .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }

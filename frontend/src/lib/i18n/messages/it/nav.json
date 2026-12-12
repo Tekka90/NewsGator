@@ -7,5 +7,6 @@
   "activity": "Attività",
   "usage": "Utilizzo",
   "settings": "Impostazioni",
-  "logout": "Esci"
+  "logout": "Esci",
+  "llmPaused": "Elaborazione in pausa: il server AI è in manutenzione. I nuovi articoli continuano ad arrivare e restano in coda; i riassunti riprenderanno automaticamente dopo."
 }

@@ -212,6 +212,8 @@ async def _run_translation_worker() -> None:
         except asyncio.CancelledError:
             break
 
+        await llm_client.wait_until_resumed()
+
         try:
             async for session in get_session():
                 story = await session.get(Story, story_id)

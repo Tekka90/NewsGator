@@ -532,6 +532,16 @@ export const api = {
       }>('/settings/threshold-report')
   },
 
+  activity: {
+    llmPause: () =>
+      req<{ paused: boolean; env_locked: boolean; llm_queue_depth: number }>('/activity/llm-pause'),
+    setLlmPause: (paused: boolean) =>
+      req<{ paused: boolean; env_locked: boolean; llm_queue_depth: number }>('/activity/llm-pause', {
+        method: 'PUT',
+        body: { paused }
+      })
+  },
+
   usage: {
     summary: (period: 'day' | 'month' | 'all') =>
       req<UsageSummary>(`/usage/summary?period=${period}`),

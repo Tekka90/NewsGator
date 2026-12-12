@@ -629,6 +629,17 @@ LLM", …) in near real time.
   current call through a task-local context (no signature changes to the LLM client).
   Config: `LLM_TRACE_ENABLED` (default on), `LLM_TRACE_MAX_CHARS` (per-field clamp).
 - Also exposed: `GET /activity/recent` for the page's initial load.
+- **LLM pause (maintenance mode, v1.9)**: `GET /activity/llm-pause` (any user) →
+  `{paused, env_locked, llm_queue_depth}`; `PUT /activity/llm-pause` `{paused}` (admin; 409 when
+  `LLM_PAUSED` is set in the env). Persisted as the `llm_paused` DB override (env > DB > default).
+  While paused `llm_client` raises `LLMPausedError` (NOT an `LLMError`, so no fallback logic decides
+  without the model) before any request leaves: the article worker and translation worker wait,
+  mail/topic/backlog sweeps skip, queues keep filling, ingestion and reading keep working. LLM-backed
+  endpoints (chat, share translation, discovery, manual mail poll…) answer `503
+  {"detail":{"code":"llm_paused"}}`. SSE: `hello` and `/activity/recent` carry `llm_paused`; toggling
+  emits `llm_paused`/`llm_resumed` activity events (detail `{by, paused}`) over the SSE stream.
+  `/health` `features` contains `llm_pause`. Web: gold banner on every page + Pause/Resume button on
+  the Activity page (admin).
 
 ---
 

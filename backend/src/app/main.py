@@ -5,8 +5,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.api import activity as activity_api
@@ -30,6 +31,7 @@ from app.api import topics as topics_api
 from app.core.config import settings
 from app.core.db import get_engine, get_session, init_engine
 from app.models import SEED_CATEGORIES, Category
+from app.services.llm_client import LLMPausedError
 from app.version import VERSION
 
 logger = logging.getLogger(__name__)
@@ -100,6 +102,14 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(LLMPausedError)
+    async def _llm_paused_handler(request: Request, exc: LLMPausedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": {"code": "llm_paused", "message": str(exc)}},
+        )
+
     app.include_router(ops.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")
     app.include_router(users.router, prefix="/api")
