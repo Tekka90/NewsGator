@@ -1,0 +1,795 @@
+diff --git a/backend/src/app/api/settings.py b/backend/src/app/api/settings.py
+index 66fc14e..75d9f74 100644
+--- a/backend/src/app/api/settings.py
++++ b/backend/src/app/api/settings.py
+@@ -65,7 +65,6 @@ OVERRIDABLE = {
+     "topics_enabled": bool,
+     "topic_window_days": int,
+     "topic_min_stories": int,
+-    "topic_min_sources": int,
+     "topic_match_threshold": float,
+     "topic_refresh_minutes": int,
+     "topic_fade_days": int,
+@@ -86,7 +85,6 @@ _RANGES = {
+     "headline_max_words": (1, 40),
+     "topic_window_days": (1, 90),
+     "topic_min_stories": (2, 100),
+-    "topic_min_sources": (1, 50),
+     "topic_match_threshold": (0.2, 0.95),
+     "topic_refresh_minutes": (5, 1440),
+     "topic_fade_days": (1, 90),
+diff --git a/backend/src/app/api/topics.py b/backend/src/app/api/topics.py
+index f01d821..c98542e 100644
+--- a/backend/src/app/api/topics.py
++++ b/backend/src/app/api/topics.py
+@@ -1,6 +1,6 @@
+ """Topic Radar API (SPEC §6): trending topics + per-user mute/follow rules."""
+ 
+-from datetime import datetime, timedelta
++from datetime import UTC, datetime, timedelta
+ from typing import Any, Literal
+ 
+ import numpy as np
+@@ -50,9 +50,10 @@ class TopicOut(BaseModel):
+     source_count: int
+     # the user's unread, non-ignored stories in this topic
+     unread_count: int
+-    # Semantic rule coverage, including primary members and overlapping stories.
+-    covered_story_count: int
+-    covered_unread_count: int
++    # Optional semantic rule diagnostics, including overlapping stories.
++    # ``None`` means this topic has no user rule; it is not a story_count alias.
++    covered_story_count: int | None = None
++    covered_unread_count: int | None = None
+     # stories updated in the last 48 h — how fast the topic is growing
+     recent_count: int
+     last_story_at: str
+@@ -78,6 +79,8 @@ class TopicGroupOut(BaseModel):
+     topic_count: int
+     story_count: int
+     unread_count: int
++    recent_count: int = 0
++    last_story_at: str | None = None
+     # (id * 137) % 360: stable colour per group on every client
+     hue: int
+     position: list[float]
+@@ -125,6 +128,34 @@ class TopicRuleOut(BaseModel):
+     hidden_count: int = 0
+ 
+ 
++def _radar_time(value: str | None) -> float:
++    if value is None:
++        return float("-inf")
++    parsed = datetime.fromisoformat(value)
++    if parsed.tzinfo is None:
++        parsed = parsed.replace(tzinfo=UTC)
++    return parsed.timestamp()
++
++
++def _radar_sort_key(item: TopicOut | TopicGroupOut) -> tuple[object, ...]:
++    return (
++        -item.unread_count,
++        -item.recent_count,
++        -item.story_count,
++        -_radar_time(item.last_story_at),
++        item.label.casefold(),
++        item.id,
++    )
++
++
++def _sorted_radar(items: list[TopicOut]) -> list[TopicOut]:
++    return sorted(items, key=_radar_sort_key)
++
++
++def _sorted_groups(items: list[TopicGroupOut]) -> list[TopicGroupOut]:
++    return sorted(items, key=_radar_sort_key)
++
++
+ def _rule_out(
+     rule: TopicRule, matched: int, hidden_unread: int, hidden_count: int = 0
+ ) -> TopicRuleOut:
+@@ -179,32 +210,56 @@ async def list_topics(
+         else {t.id: t for t in (await session.scalars(topic_query)).all()}
+     )
+     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
+-    rows = (
++    window_cut = utcnow() - timedelta(days=settings.topic_window_days)
++    topic_ids = list(topics)
++    primary_stories: dict[int, set[int]] = {}
++    recent: dict[int, int] = {}
++    last_updated: dict[int, datetime] = {}
++    if topic_ids:
++        metric_rows = (
++            await session.execute(
++                select(StoryTopic.topic_id, StoryTopic.story_id, Story.last_updated_at)
++                .join(Story, Story.id == StoryTopic.story_id)
++                .where(
++                    StoryTopic.topic_id.in_(topic_ids),
++                    Story.last_updated_at >= window_cut,
++                )
++            )
++        ).all()
++        recent_stories: dict[int, set[int]] = {}
++        for tid, sid, updated in metric_rows:
++            primary_stories.setdefault(tid, set()).add(sid)
++            ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
++            if ts >= recent_cut:
++                recent_stories.setdefault(tid, set()).add(sid)
++            if tid not in last_updated or ts > last_updated[tid]:
++                last_updated[tid] = ts
++        recent = {tid: len(stories) for tid, stories in recent_stories.items()}
++
++    unread_rows = (
+         await session.execute(
+             select(
+                 StoryTopic.topic_id,
+                 StoryTopic.story_id,
+                 func.coalesce(StoryState.is_read, False),
+-                Story.last_updated_at,
+                 _ignored_sql(user.id),
+             )
+             .join(Story, Story.id == StoryTopic.story_id)
+             .outerjoin(
+                 StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
+             )
+-            .where(StoryTopic.story_id.in_(visible), StoryTopic.topic_id.in_(list(topics)))
++            .where(
++                StoryTopic.story_id.in_(visible),
++                StoryTopic.topic_id.in_(topic_ids),
++                Story.last_updated_at >= window_cut,
++            )
+         )
+     ).all()
+-    unread: dict[int, int] = {}
+-    recent: dict[int, int] = {}
+-    for tid, _sid, is_read, updated, hidden in rows:
+-        if hidden:
+-            continue
+-        if not is_read:
+-            unread[tid] = unread.get(tid, 0) + 1
+-        ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
+-        if ts >= recent_cut:
+-            recent[tid] = recent.get(tid, 0) + 1
++    unread_stories: dict[int, set[int]] = {}
++    for tid, sid, is_read, hidden in unread_rows:
++        if not hidden and not is_read:
++            unread_stories.setdefault(tid, set()).add(sid)
++    unread = {tid: len(stories) for tid, stories in unread_stories.items()}
+     total_unread = sum(unread.values()) or 1
+     all_rules = (
+         await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))
+@@ -248,22 +303,28 @@ async def list_topics(
+             user,
+             [r for r in all_rules if r.source_kind == "manual"],
+             recent_cut,
++            visible,
++            window_cut,
+         )
+     )
+ 
+     def out(t: Topic) -> TopicOut:
+         rule = rules.get(t.id)
++        story_count = len(primary_stories.get(t.id, set()))
++        last = last_updated.get(t.id, t.last_story_at)
++        if last.tzinfo is None:
++            last = last.replace(tzinfo=UTC)
+         return TopicOut(
+             id=t.id,
+             label=t.label,
+             description=t.description,
+-            story_count=t.story_count,
++            story_count=story_count,
+             source_count=t.source_count,
+             unread_count=unread.get(t.id, 0),
+-            covered_story_count=covered_stories.get(t.id, t.story_count),
+-            covered_unread_count=covered_unread.get(t.id, unread.get(t.id, 0)),
++            covered_story_count=covered_stories.get(t.id, 0) if rule else None,
++            covered_unread_count=covered_unread.get(t.id, 0) if rule else None,
+             recent_count=recent.get(t.id, 0),
+-            last_story_at=t.last_story_at.isoformat(),
++            last_story_at=last.isoformat(),
+             group_id=t.group_id,
+             rule=TopicRuleBrief(id=rule.id, mode=rule.mode) if rule else None,
+         )
+@@ -275,13 +336,12 @@ async def list_topics(
+         every = topics_svc.layout_positions(vectors)
+         positions = {k: v for k, v in every.items() if k > 0}
+         manual_positions = {k: v for k, v in every.items() if k < 0}
+-        everything = sorted(topics.values(), key=lambda t: t.story_count, reverse=True)
+-        result = [out(t) for t in everything]
++        result = [out(t) for t in topics.values()]
+         for item in result:
+             item.position = list(positions[item.id])
+         for star, _rule in manual_stars:
+             star.position = list(manual_positions.get(star.id, (0.0, 0.0, 0.0)))
+-        return [*result, *(star for star, _ in manual_stars)]
++        return _sorted_radar([*result, *(star for star, _ in manual_stars)])
+ 
+     trending = sorted(
+         (
+@@ -290,15 +350,21 @@ async def list_topics(
+             if t.id not in rules
+             and unread.get(t.id, 0) / total_unread >= settings.topic_min_user_share
+         ),
+-        key=lambda t: (unread.get(t.id, 0), recent.get(t.id, 0)),
+-        reverse=True,
++        key=lambda t: _radar_sort_key(out(t)),
+     )[: settings.topic_max_visible]
+     ruled = [t for t in topics.values() if t.id in rules]
+-    return [out(t) for t in [*trending, *ruled]] + [star for star, _ in manual_stars]
++    return _sorted_radar(
++        [*(out(t) for t in [*trending, *ruled]), *(star for star, _ in manual_stars)]
++    )
+ 
+ 
+ async def _manual_topics(
+-    session: AsyncSession, user: User, rules: list[TopicRule], recent_cut: datetime
++    session: AsyncSession,
++    user: User,
++    rules: list[TopicRule],
++    recent_cut: datetime,
++    visible: Any,
++    window_cut: datetime,
+ ) -> list[tuple[TopicOut, TopicRule]]:
+     """Typed topics as stars: their numbers come from the rule's materialized matches."""
+     if not rules:
+@@ -307,25 +373,30 @@ async def _manual_topics(
+         await session.execute(
+             select(
+                 StoryRuleMatch.rule_id,
++                Story.id,
+                 func.coalesce(StoryState.is_read, False),
+                 Story.last_updated_at,
+                 _ignored_sql(user.id),
++                Story.id.in_(visible),
+             )
+             .join(Story, Story.id == StoryRuleMatch.story_id)
+             .outerjoin(
+                 StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
+             )
+-            .where(StoryRuleMatch.rule_id.in_([r.id for r in rules]))
++            .where(
++                StoryRuleMatch.rule_id.in_([r.id for r in rules]),
++                Story.last_updated_at >= window_cut,
++            )
+         )
+     ).all()
+     stats: dict[int, dict[str, Any]] = {}
+-    for rid, is_read, updated, hidden in rows:
++    for rid, _sid, is_read, updated, hidden, visible_story in rows:
+         st = stats.setdefault(rid, {"n": 0, "unread": 0, "recent": 0, "last": None})
+         ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
+         st["n"] += 1
+-        if not hidden and not is_read:
++        if visible_story and not hidden and not is_read:
+             st["unread"] += 1
+-        if not hidden and ts >= recent_cut:
++        if ts >= recent_cut:
+             st["recent"] += 1
+         if st["last"] is None or ts > st["last"]:
+             st["last"] = ts
+@@ -366,8 +437,38 @@ async def list_topic_groups(
+     groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
+     if not groups:
+         return []
++    topics = (
++        await session.scalars(select(Topic).where(Topic.status == "active"))
++    ).all()
+     unread: dict[int, int] = {}
++    recent: dict[int, int] = {}
++    last_story: dict[int, datetime] = {}
++    group_stories: dict[int, set[int]] = {}
++    recent_stories: dict[int, set[int]] = {}
++    recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
++    window_cut = utcnow() - timedelta(days=settings.topic_window_days)
+     feed_ids = await _user_feed_ids(session, user)
++    metric_rows = (
++        await session.execute(
++            select(Topic.group_id, StoryTopic.story_id, Story.last_updated_at)
++            .join(Topic, Topic.id == StoryTopic.topic_id)
++            .join(Story, Story.id == StoryTopic.story_id)
++            .where(
++                Topic.status == "active",
++                Topic.group_id.is_not(None),
++                Story.last_updated_at >= window_cut,
++            )
++        )
++    ).all()
++    for gid, sid, updated in metric_rows:
++        assert gid is not None
++        group_stories.setdefault(gid, set()).add(sid)
++        ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
++        if ts >= recent_cut:
++            recent_stories.setdefault(gid, set()).add(sid)
++        if gid not in last_story or ts > last_story[gid]:
++            last_story[gid] = ts
++    recent = {gid: len(stories) for gid, stories in recent_stories.items()}
+     if feed_ids:
+         visible = select(Article.story_id).where(
+             Article.feed_id.in_(feed_ids), Article.story_id.is_not(None)
+@@ -385,13 +486,16 @@ async def list_topic_groups(
+                     StoryTopic.story_id.in_(visible),
+                     Topic.status == "active",
+                     Topic.group_id.is_not(None),
++                    Story.last_updated_at >= window_cut,
+                     func.coalesce(StoryState.is_read, False).is_(False),
+                 )
+             )
+         ).all()
+-        for gid, _sid, hidden in rows:
++        unread_stories: dict[int, set[int]] = {}
++        for gid, sid, hidden in rows:
+             if not hidden:
+-                unread[gid] = unread.get(gid, 0) + 1
++                unread_stories.setdefault(gid, set()).add(sid)
++        unread = {gid: len(stories) for gid, stories in unread_stories.items()}
+     rules = {
+         r.source_group_id: r
+         for r in (
+@@ -429,9 +533,11 @@ async def list_topic_groups(
+                 id=g.id,
+                 label=g.label,
+                 description=g.description,
+-                topic_count=g.topic_count,
+-                story_count=g.story_count,
++                topic_count=sum(1 for t in topics if t.group_id == g.id),
++                story_count=len(group_stories.get(g.id, set())),
+                 unread_count=unread.get(g.id, 0),
++                recent_count=recent.get(g.id, 0),
++                last_story_at=last_story[g.id].isoformat() if g.id in last_story else None,
+                 hue=(g.id * 137) % 360,
+                 position=list(positions[g.id]),
+                 rule=GroupRuleBrief(
+@@ -446,7 +552,7 @@ async def list_topic_groups(
+                 muted_topic_count=member_rules.get(g.id, {}).get("mute", 0),
+             )
+         )
+-    return out
++    return _sorted_groups(out)
+ 
+ 
+ @router.get("/topic-groups/{group_id}/preview")
+diff --git a/backend/src/app/core/config.py b/backend/src/app/core/config.py
+index 1d96cac..3e8d361 100644
+--- a/backend/src/app/core/config.py
++++ b/backend/src/app/core/config.py
+@@ -119,7 +119,6 @@ class Settings(BaseSettings):
+     topics_enabled: bool = True
+     topic_window_days: int = 14  # stories considered when discovering topics
+     topic_min_stories: int = 5  # smallest cluster promoted to a topic
+-    topic_min_sources: int = 3  # distinct source hosts a topic needs
+     topic_match_threshold: float = 0.55  # cosine(story centroid, topic/rule centroid)
+     topic_refresh_minutes: int = 60  # discovery / fade / rule-expiry sweep
+     topic_fade_days: int = 7  # no new story for this long -> topic faded
+diff --git a/backend/src/app/services/topics.py b/backend/src/app/services/topics.py
+index d6ba090..7db4c32 100644
+--- a/backend/src/app/services/topics.py
++++ b/backend/src/app/services/topics.py
+@@ -612,10 +612,7 @@ async def _refresh_topics(session: AsyncSession) -> dict[str, int]:
+ 
+     for members_vec, members in cluster_vectors(unassigned, settings.topic_match_threshold):
+         source_hosts = set().union(*(hosts.get(m, set()) for m in members))
+-        if (
+-            len(members) < settings.topic_min_stories
+-            or len(source_hosts) < settings.topic_min_sources
+-        ):
++        if len(members) < settings.topic_min_stories:
+             continue
+         central = max(members, key=lambda m: cosine_similarity(vectors[m], members_vec))
+         label, description = await _label_topic(
+@@ -719,6 +716,19 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
+     between runs with no transaction open)."""
+     report = {"groups_created": 0, "groups_deleted": 0, "groups_relabeled": 0}
+     topics = list((await session.scalars(select(Topic).where(Topic.status == "active"))).all())
++    story_members: dict[int, set[int]] = {}
++    for tid, sid in (
++        await session.execute(
++            select(StoryTopic.topic_id, StoryTopic.story_id)
++            .join(Story, Story.id == StoryTopic.story_id)
++            .where(
++                StoryTopic.topic_id.in_([t.id for t in topics]),
++                Story.last_updated_at
++                >= datetime.now(UTC) - timedelta(days=settings.topic_window_days),
++            )
++        )
++    ).all():
++        story_members.setdefault(tid, set()).add(sid)
+     dim = len(decode(topics[0].centroid)) if topics else 0
+     by_id = {t.id: t for t in topics if len(decode(t.centroid)) == dim}
+     vectors = {tid: decode(t.centroid) for tid, t in by_id.items()}
+@@ -758,7 +768,7 @@ async def _refresh_groups(session: AsyncSession) -> dict[str, int]:
+     for i, members in enumerate(plan):
+         member_topics = sorted((by_id[m] for m in members), key=lambda t: -t.story_count)
+         labels = [t.label for t in member_topics]
+-        stories = sum(t.story_count for t in member_topics)
++        stories = len(set().union(*(story_members.get(t.id, set()) for t in member_topics)))
+         found = matched.get(i)
+         gid: int
+         if found is None:
+diff --git a/frontend/src/lib/components/GroupSheet.svelte b/frontend/src/lib/components/GroupSheet.svelte
+index 263d82f..741b95f 100644
+--- a/frontend/src/lib/components/GroupSheet.svelte
++++ b/frontend/src/lib/components/GroupSheet.svelte
+@@ -2,7 +2,7 @@
+   import { api } from '$lib/api';
+   import { t } from '$lib/i18n';
+   import { removeRuleAsking } from '$lib/ruleRemoval';
+-  import { groupCss } from '$lib/constellation';
++  import { groupCss, radarStateBadges } from '$lib/constellation';
+   import type { TopicDuration, TopicGroup, TopicMode, TopicPreview } from '$lib/types';
+ 
+   let {
+@@ -22,6 +22,7 @@
+   let duration = $state<TopicDuration>('fade');
+   let busy = $state(false);
+   let error = $state('');
++  const stateBadges = $derived(radarStateBadges(group));
+ 
+   const DURATIONS: TopicDuration[] = ['fade', '7d', '30d', 'forever'];
+ 
+@@ -64,18 +65,19 @@
+ <button class="bg" aria-label={$t('topics.close')} onclick={onclose} tabindex="-1"></button>
+ <div class="sheet" role="dialog" aria-label={group.label}>
+   <h3><span class="swatch" style:background={groupCss(group.hue)}></span>{group.label}</h3>
++  <div class="statebadges">
++    {#each stateBadges as mode}
++      <span class="statebadge {mode}">
++        {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
++      </span>
++    {/each}
++  </div>
+   {#if group.description}<p class="desc">{group.description}</p>{/if}
+   <p class="meta">
+     {$t('topics.topicCount', { count: group.topic_count })} ·
+     {$t('topics.storyCount', { count: group.story_count })} ·
+     {$t('topics.unreadCount', { count: group.unread_count })}
+   </p>
+-  {#if (group.followed_topic_count ?? 0) > 0 || (group.muted_topic_count ?? 0) > 0}
+-    <p class="meta">
+-      {$t('topics.followedTopics', { count: group.followed_topic_count ?? 0 })} ·
+-      {$t('topics.mutedTopics', { count: group.muted_topic_count ?? 0 })}
+-    </p>
+-  {/if}
+   {#if group.rule}
+     <button class="primary" disabled={busy} onclick={removeRule}>
+       {group.rule.mode === 'follow' ? $t('topics.unfollow') : $t('topics.unmute')}
+@@ -147,6 +149,26 @@
+     font-size: 0.85rem;
+     margin: 0 0 0.6rem;
+   }
++  .statebadges {
++    display: flex;
++    gap: 0.35rem;
++    margin-bottom: 0.5rem;
++  }
++  .statebadge {
++    display: inline-flex;
++    border-radius: var(--radius-pill);
++    padding: 0.1rem 0.45rem;
++    font-size: 0.72rem;
++    font-weight: 700;
++  }
++  .statebadge.follow {
++    color: var(--gator-forest-dark);
++    background: var(--gator-gold);
++  }
++  .statebadge.mute {
++    color: var(--gator-ink);
++    background: var(--gator-soft);
++  }
+   .hide {
+     font-weight: 600;
+     margin: 0.6rem 0 0.2rem;
+diff --git a/frontend/src/lib/components/TopicSheet.svelte b/frontend/src/lib/components/TopicSheet.svelte
+index f8ccee7..e73bfe5 100644
+--- a/frontend/src/lib/components/TopicSheet.svelte
++++ b/frontend/src/lib/components/TopicSheet.svelte
+@@ -1,5 +1,6 @@
+ <script lang="ts">
+   import { api } from '$lib/api';
++  import { radarStateBadges } from '$lib/constellation';
+   import { t } from '$lib/i18n';
+   import { removeRuleAsking } from '$lib/ruleRemoval';
+   import type { Topic, TopicDuration, TopicMode, TopicPreview } from '$lib/types';
+@@ -19,6 +20,7 @@
+   let duration = $state<TopicDuration>('fade');
+   let busy = $state(false);
+   let error = $state('');
++  const stateBadges = $derived(radarStateBadges(topic));
+ 
+   const DURATIONS: TopicDuration[] = ['fade', '7d', '30d', 'forever'];
+ 
+@@ -65,6 +67,13 @@
+ <button class="bg" aria-label={$t('topics.close')} onclick={onclose} tabindex="-1"></button>
+ <div class="sheet" role="dialog" aria-label={topic.label}>
+   <h3>{topic.label}</h3>
++  <div class="statebadges">
++    {#each stateBadges as mode}
++      <span class="statebadge {mode}">
++        {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
++      </span>
++    {/each}
++  </div>
+   {#if topic.manual}
+     <p class="meta">
+       {$t('topics.storyCount', { count: topic.story_count })} ·
+@@ -92,12 +101,8 @@
+   {:else}
+   {#if topic.description}<p class="desc">{topic.description}</p>{/if}
+   <p class="meta">
+-    {$t('topics.primaryCount', { count: topic.story_count, unread: topic.unread_count })} ·
+-    {$t('topics.coveredCount', {
+-      count: topic.covered_story_count ?? topic.story_count,
+-      unread: topic.covered_unread_count ?? topic.unread_count
+-    })} ·
+-    {$t('topics.sourceCount', { count: topic.source_count })}
++    {$t('topics.storyCount', { count: topic.story_count })} ·
++    {$t('topics.unreadCount', { count: topic.unread_count })}
+   </p>
+   {#if topic.rule}
+     <button class="primary" disabled={busy} onclick={() => removeRule(topic)}>
+@@ -159,6 +164,26 @@
+     font-size: 0.85rem;
+     margin: 0 0 0.6rem;
+   }
++  .statebadges {
++    display: flex;
++    gap: 0.35rem;
++    margin-bottom: 0.5rem;
++  }
++  .statebadge {
++    display: inline-flex;
++    border-radius: var(--radius-pill);
++    padding: 0.1rem 0.45rem;
++    font-size: 0.72rem;
++    font-weight: 700;
++  }
++  .statebadge.follow {
++    color: var(--gator-forest-dark);
++    background: var(--gator-gold);
++  }
++  .statebadge.mute {
++    color: var(--gator-ink);
++    background: var(--gator-soft);
++  }
+   .hide {
+     font-weight: 600;
+     margin: 0.6rem 0 0.2rem;
+diff --git a/frontend/src/lib/constellation.ts b/frontend/src/lib/constellation.ts
+index 3b96f00..f46f8d6 100644
+--- a/frontend/src/lib/constellation.ts
++++ b/frontend/src/lib/constellation.ts
+@@ -41,6 +41,53 @@ export function topNFlags(scores: number[], n: number): boolean[] {
+   return flags;
+ }
+ 
++export interface RadarSortable {
++  id: number;
++  label: string;
++  story_count: number;
++  unread_count: number;
++  recent_count: number;
++  last_story_at: string | null;
++}
++
++const radarTime = (value: string | null) => {
++  const parsed = Date.parse(value ?? '');
++  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
++};
++
++const compareText = (a: string, b: string) => {
++  const left = a.toLowerCase();
++  const right = b.toLowerCase();
++  return left < right ? -1 : left > right ? 1 : 0;
++};
++
++/** Stable Radar order shared by galaxies and topics; metrics always compare descending. */
++export function compareRadar(a: RadarSortable, b: RadarSortable): number {
++  return (
++    b.unread_count - a.unread_count ||
++    b.recent_count - a.recent_count ||
++    b.story_count - a.story_count ||
++    radarTime(b.last_story_at) - radarTime(a.last_story_at) ||
++    compareText(a.label, b.label) ||
++    a.id - b.id
++  );
++}
++
++export const sortRadar = <T extends RadarSortable>(items: T[]): T[] => [...items].sort(compareRadar);
++
++export interface RadarRuleState {
++  rule?: { mode: 'follow' | 'mute' } | null;
++  followed_topic_count?: number;
++  muted_topic_count?: number;
++}
++
++/** Present each followed/muted state independently, without counts in the primary UI. */
++export function radarStateBadges(item: RadarRuleState): ('follow' | 'mute')[] {
++  const followed = item.rule?.mode === 'follow' || (item.followed_topic_count ?? 0) > 0;
++  const muted = item.rule?.mode === 'mute' || (item.muted_topic_count ?? 0) > 0;
++  return [...(followed ? ['follow' as const] : []), ...(muted ? ['mute' as const] : [])];
++}
++
+ export interface LabelBox {
+   id: number;
+   score: number;
+diff --git a/frontend/src/lib/types.ts b/frontend/src/lib/types.ts
+index b6bf4b2..a5c7eea 100644
+--- a/frontend/src/lib/types.ts
++++ b/frontend/src/lib/types.ts
+@@ -375,7 +375,7 @@ export interface Topic {
+   covered_story_count?: number;
+   covered_unread_count?: number;
+   recent_count: number;
+-  last_story_at: string;
++  last_story_at: string | null;
+   /** topic group (galaxy) it belongs to; null for typed topics (absent on old servers) */
+   group_id?: number | null;
+   rule: { id: number; mode: TopicMode } | null;
+@@ -416,6 +416,10 @@ export interface TopicGroup {
+   topic_count: number;
+   story_count: number;
+   unread_count: number;
++  /** Additive activity data used for Radar ordering; absent on older servers. */
++  recent_count?: number;
++  /** Last story update in the group; absent on older servers. */
++  last_story_at?: string | null;
+   /** 0-359, (id * 137) % 360 */
+   hue: number;
+   position: [number, number, number];
+diff --git a/frontend/src/routes/ai/+page.svelte b/frontend/src/routes/ai/+page.svelte
+index b4c7855..87d4555 100644
+--- a/frontend/src/routes/ai/+page.svelte
++++ b/frontend/src/routes/ai/+page.svelte
+@@ -15,6 +15,8 @@
+     groupCss,
+     hslToRgb,
+     hueFromPosition,
++    radarStateBadges,
++    sortRadar,
+     tintHue,
+     topNFlags,
+     type LabelBox
+@@ -150,9 +152,7 @@
+       // normalised so the biggest topic of the current view is always the largest
+       n.rTarget = n.full ? 5 + 21 * Math.sqrt(sc[i] / top) : 2.5;
+     });
+-    ranked = [...nodes]
+-      .sort((a, b) => b.score - a.score)
+-      .map((n) => n.topic);
++    ranked = sortRadar(nodes.map((n) => n.topic));
+     needsDraw = true;
+   }
+ 
+@@ -163,8 +163,8 @@
+     story_count: g.story_count,
+     source_count: g.topic_count,
+     unread_count: g.unread_count,
+-    recent_count: 0,
+-    last_story_at: '',
++    recent_count: g.recent_count ?? 0,
++    last_story_at: g.last_story_at ?? null,
+     rule: g.rule ? { id: g.rule.id, mode: g.rule.mode } : null,
+     position: g.position,
+     group: g,
+@@ -211,7 +211,13 @@
+   }
+ 
+   const stateOf = (tp: Star) => (tp.rule?.mode === 'mute' ? 'muted' : tp.rule?.mode === 'follow' ? 'followed' : 'active');
+-  const stateText = (tp: Star) => $t('topics.state_' + stateOf(tp));
++  const stateBadges = (tp: Star) => radarStateBadges(tp);
++  const stateText = (tp: Star) => {
++    const badges = stateBadges(tp);
++    return badges.length
++      ? badges.map((mode) => $t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')).join(', ')
++      : $t('topics.state_active');
++  };
+ 
+   async function fetchLevel(lv: Level): Promise<{ stars: Star[]; level: Level }> {
+     if (lv === 'groups') {
+@@ -255,7 +261,7 @@
+     }
+     if (level !== asked) return; // the user moved on while this was loading
+     level = landed;
+-    topics = found;
++    topics = sortRadar(found);
+     syncNodes();
+     if (focused) focused = topics.find((x) => x.id === focused!.id) ?? null;
+     loading = false;
+@@ -917,21 +923,22 @@
+           {#if focused.description}<span class="fdesc">{focused.description}</span>{/if}
+           <span>
+             {$t('topics.topicCount', { count: focused.group.topic_count })} ·
+-            {$t('topics.primaryCount', { count: focused.story_count, unread: focused.unread_count })} ·
+-            {$t('topics.coveredCount', {
+-              count: focused.covered_story_count ?? focused.story_count,
+-              unread: focused.covered_unread_count ?? focused.unread_count
+-            })}
++            {$t('topics.storyCount', { count: focused.story_count })} ·
++            {$t('topics.unreadCount', { count: focused.unread_count })}
+           </span>
+         {:else}
+           <span>
+-            {$t('topics.primaryCount', { count: focused.story_count, unread: focused.unread_count })} ·
+-            {$t('topics.coveredCount', {
+-              count: focused.covered_story_count ?? focused.story_count,
+-              unread: focused.covered_unread_count ?? focused.unread_count
+-            })}
++            {$t('topics.storyCount', { count: focused.story_count })} ·
++            {$t('topics.unreadCount', { count: focused.unread_count })}
+           </span>
+         {/if}
++        <span class="statebadges">
++          {#each stateBadges(focused) as mode}
++            <b class="statebadge {mode}">
++              {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
++            </b>
++          {/each}
++        </span>
+       </div>
+       {#if focused.group}
+         {@const fg = focused.group}
+@@ -963,19 +970,20 @@
+       <li class:isfocus={focused?.id === tp.id}>
+         <button type="button" class="rowmain" onclick={() => focusTopic(tp)}>
+           <span class="sd {st}" aria-hidden="true"></span>
+-          <span class="rl">{tp.label}</span>
++          <span class="rl">
++            {tp.label}
++            <span class="statebadges">
++              {#each stateBadges(tp) as mode}
++                <b class="statebadge {mode}">
++                  {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
++                </b>
++              {/each}
++            </span>
++          </span>
+           <span class="rc">
+-            {#if tp.group && ((tp.group.followed_topic_count ?? 0) + (tp.group.muted_topic_count ?? 0) > 0)}
+-              <span class="groupmarks">
+-                {#if tp.group.followed_topic_count}<b class="followmark">★ {tp.group.followed_topic_count}</b>{/if}
+-                {#if tp.group.muted_topic_count}<b class="mutemark">× {tp.group.muted_topic_count}</b>{/if}
+-              </span>
+-            {:else}
+-              {tp.unread_count}
+-              {#if (tp.covered_unread_count ?? tp.unread_count) !== tp.unread_count}
+-                <span class="covered">/ {tp.covered_unread_count}</span>
+-              {/if}
+-            {/if}
++            {#if tp.group}{$t('topics.topicCount', { count: tp.group.topic_count })} · {/if}
++            {$t('topics.storyCount', { count: tp.story_count })} ·
++            {$t('topics.unreadCount', { count: tp.unread_count })}
+           </span>
+           <span class="sr-only">{stateText(tp)}</span>
+         </button>
+@@ -1148,12 +1156,27 @@
+     color: var(--gator-forest-dark);
+     background: var(--gator-gold);
+   }
+-  .groupmarks {
++  .statebadges {
+     display: inline-flex;
+     gap: 0.3rem;
++    align-items: center;
++  }
++  .statebadge {
++    display: inline-flex;
++    border-radius: var(--radius-pill);
++    padding: 0.08rem 0.35rem;
++    font-size: 0.68rem;
++    font-weight: 700;
++    line-height: 1.3;
++  }
++  .statebadge.follow {
++    color: var(--gator-forest-dark);
++    background: var(--gator-gold);
++  }
++  .statebadge.mute {
++    color: var(--gator-paper);
++    background: rgba(248, 247, 241, 0.18);
+   }
+-  .followmark { color: var(--gator-gold); }
+-  .mutemark { color: var(--gator-muted); }
+   .listtoggle {
+     display: inline-block;
+   }

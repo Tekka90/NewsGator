@@ -179,6 +179,7 @@
   <span class="spacer"></span>
   {#if $currentUser?.is_admin}
     <button
+      class="pausebtn"
       onclick={togglePause}
       disabled={pauseBusy || pauseEnvLocked}
       title={pauseEnvLocked ? $t('activity.pauseEnvLocked') : $t('activity.pauseHint')}
@@ -328,6 +329,13 @@
   .dot.on { background: #2a2; }
   .status { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
   .spacer { flex: 1; }
+  .pausebtn {
+    padding: 0.35rem 0.8rem; border-radius: 6px; font: inherit; font-size: 0.88rem;
+    font-weight: 600; cursor: pointer; white-space: nowrap;
+    background: var(--gator-gold); color: var(--gator-forest-dark); border: 1px solid transparent;
+  }
+  .pausebtn:hover:not(:disabled) { background: var(--gator-gold-hover); }
+  .pausebtn:disabled { opacity: 0.55; cursor: default; }
   .pausedtag { color: var(--gator-gold); font-weight: 600; }
   h2 { font-size: 1.05rem; margin-top: 0; }
   /* pipeline table is wider than a phone screen — scroll it horizontally */
