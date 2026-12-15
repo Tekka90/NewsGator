@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import PresetIcon from './PresetIcon.svelte';
-  import { t } from '$lib/i18n';
-  import { effectiveDisplay, presetLabel, visiblePresets } from '$lib/presets';
-  import type { StoryPreset } from '$lib/types';
+  import { t } from '#lib/i18n';
+  import { effectiveDisplay, presetLabel, visiblePresets } from '#lib/presets';
+  import type { StoryPreset } from '#lib/types';
 
   let {
     presets,

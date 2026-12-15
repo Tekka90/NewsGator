@@ -1,8 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { api } from '$lib/api';
-  import { currentUser } from '$lib/stores';
-  import { t, tNow, setLocale } from '$lib/i18n';
+  import { api } from '#lib/api';
+  import { currentUser } from '#lib/stores';
+  import { t, tNow, setLocale } from '#lib/i18n';
 
   let username = $state('');
   let password = $state('');

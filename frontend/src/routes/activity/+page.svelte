@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { currentUser, llmPaused } from '$lib/stores';
-  import { api, authHeaders, streamUrl } from '$lib/api';
-  import type { LLMInteraction, PipelineRow } from '$lib/types';
-  import { t, fmt } from '$lib/i18n';
+  import { currentUser, llmPaused } from '#lib/stores';
+  import { api, authHeaders, streamUrl } from '#lib/api';
+  import type { LLMInteraction, PipelineRow } from '#lib/types';
+  import { t, fmt } from '#lib/i18n';
 
   interface ActivityEvent {
     ts?: string;

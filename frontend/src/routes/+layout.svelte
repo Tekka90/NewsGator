@@ -2,11 +2,11 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api, streamUrl } from '$lib/api';
-  import { currentUser, llmPaused } from '$lib/stores';
-  import { initLocale, setLocale, t } from '$lib/i18n';
-  import RuleRemovalPrompt from '$lib/components/RuleRemovalPrompt.svelte';
-  import '$lib/theme.css';
+  import { api, streamUrl } from '#lib/api';
+  import { currentUser, llmPaused } from '#lib/stores';
+  import { initLocale, setLocale, t } from '#lib/i18n';
+  import RuleRemovalPrompt from '#lib/components/RuleRemovalPrompt.svelte';
+  import '#lib/theme.css';
 
   let { children } = $props();
   let ready = $state(false);

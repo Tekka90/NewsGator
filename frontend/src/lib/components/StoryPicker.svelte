@@ -11,8 +11,8 @@
    *  Two-step flow like the <select> it replaces: picking only sets
    *  `selected`; the parent executes with its own Move/Merge button. Typing
    *  after a pick clears the selection so the button can't act on a stale id. */
-  import type { SimilarStory } from '$lib/types';
-  import { t, tNow } from '$lib/i18n';
+  import type { SimilarStory } from '#lib/types';
+  import { t, tNow } from '#lib/i18n';
 
   let {
     load,

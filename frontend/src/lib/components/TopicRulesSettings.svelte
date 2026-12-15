@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
-  import { t } from '$lib/i18n';
-  import { removeRuleAsking } from '$lib/ruleRemoval';
-  import type { TopicRule } from '$lib/types';
+  import { api } from '#lib/api';
+  import { t } from '#lib/i18n';
+  import { removeRuleAsking } from '#lib/ruleRemoval';
+  import type { TopicRule } from '#lib/types';
 
   let rules = $state<TopicRule[]>([]);
   let loaded = $state(false);

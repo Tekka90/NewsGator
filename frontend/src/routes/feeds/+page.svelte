@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, faviconUrl, feedHost } from '$lib/api';
-  import type { Feed } from '$lib/types';
-  import FeedDiscoveryModal from '$lib/components/FeedDiscoveryModal.svelte';
-  import { t, fmt, tNow } from '$lib/i18n';
+  import { api, faviconUrl, feedHost } from '#lib/api';
+  import type { Feed } from '#lib/types';
+  import FeedDiscoveryModal from '#lib/components/FeedDiscoveryModal.svelte';
+  import { t, fmt, tNow } from '#lib/i18n';
 
   let feeds = $state<Feed[]>([]);
   let url = $state('');
