@@ -601,7 +601,7 @@ are session overrides (never persisted into a preset); settings editor `StoryVie
 `node --test` running `.ts` directly — no extra framework) against the shared vectors; the test file carries
 `// @ts-nocheck` because the project has no `@types/node`.
 
-LLM pause / maintenance mode (v1.9): `llm_paused` setting (env `LLM_PAUSED` locks it), toggled by
+LLM pause / maintenance mode (v1.8.1): `llm_paused` setting (env `LLM_PAUSED` locks it), toggled by
 `PUT /api/activity/llm-pause` (admin; `GET` for any user). `llm_client` raises `LLMPausedError` — deliberately
 **not** an `LLMError` so fallback paths never decide without the model — before any request; workers wait
 (`wait_until_resumed`), mail/topic/backlog sweeps skip, a global handler maps it to `503 {code: llm_paused}`.
