@@ -34,6 +34,12 @@ cd backend && pytest && ruff check src tests && mypy src
 cd frontend && npm run check && npm run build
 ```
 
+Or run everything CI runs with one command: `scripts/verify.sh` (add `--build` for the
+frontend build). `scripts/install-hooks.sh` installs it as a git **pre-push** hook
+(bypass with `SKIP_VERIFY=1 git push`). `backend/tests/test_e2e_pipeline.py` drives the
+real pipeline (feed → summary → embedding → story, plus the LLM pause) against a local
+fake OpenAI-compatible server.
+
 ## Ground rules
 
 - **Tests**: every behavior change comes with pytest coverage (mock the LLM client —
