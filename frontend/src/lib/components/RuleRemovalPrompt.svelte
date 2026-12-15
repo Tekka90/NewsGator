@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { t } from '$lib/i18n';
-  import { removalAsk } from '$lib/ruleRemoval';
+  import { t } from '#lib/i18n';
+  import { removalAsk } from '#lib/ruleRemoval';
 
   const choose = (keep: boolean | null) => $removalAsk?.resolve(keep);
 </script>

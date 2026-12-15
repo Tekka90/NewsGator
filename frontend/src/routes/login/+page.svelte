@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, authHeaders, getToken } from '$lib/api';
-  import { currentUser } from '$lib/stores';
-  import { t, tNow, setLocale } from '$lib/i18n';
+  import { api, authHeaders, getToken } from '#lib/api';
+  import { currentUser } from '#lib/stores';
+  import { t, tNow, setLocale } from '#lib/i18n';
 
   let username = $state('');
   let password = $state('');

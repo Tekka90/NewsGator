@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { api, faviconUrl, imageSrc } from '$lib/api';
-  import ReadeckIcon from '$lib/components/ReadeckIcon.svelte';
-  import ShareButton from '$lib/components/ShareButton.svelte';
-  import VideoPlayer from '$lib/components/VideoPlayer.svelte';
-  import { formatDuration, providerLabel } from '$lib/video';
-  import StoryPicker from '$lib/components/StoryPicker.svelte';
-  import type { SimilarStory, StoryDetail } from '$lib/types';
-  import { t, fmt, tNow } from '$lib/i18n';
+  import { api, faviconUrl, imageSrc } from '#lib/api';
+  import ReadeckIcon from '#lib/components/ReadeckIcon.svelte';
+  import ShareButton from '#lib/components/ShareButton.svelte';
+  import VideoPlayer from '#lib/components/VideoPlayer.svelte';
+  import { formatDuration, providerLabel } from '#lib/video';
+  import StoryPicker from '#lib/components/StoryPicker.svelte';
+  import type { SimilarStory, StoryDetail } from '#lib/types';
+  import { t, fmt, tNow } from '#lib/i18n';
 
   let story = $state<StoryDetail | null>(null);
   let mergeSel = $state<SimilarStory | null>(null);

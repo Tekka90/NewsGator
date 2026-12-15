@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { resolveIcon } from '$lib/presetIcons';
+  import { resolveIcon } from '#lib/presetIcons';
 
   let { icon, size = 15 }: { icon: string | null | undefined; size?: number } = $props();
   let resolved = $derived(resolveIcon(icon));

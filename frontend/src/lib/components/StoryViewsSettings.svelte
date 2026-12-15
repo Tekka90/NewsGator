@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
-  import { t, tNow } from '$lib/i18n';
+  import { api } from '#lib/api';
+  import { t, tNow } from '#lib/i18n';
   import PresetBar from './PresetBar.svelte';
   import PresetIcon from './PresetIcon.svelte';
-  import { ICON_KEYS, isEmojiIcon } from '$lib/presetIcons';
+  import { ICON_KEYS, isEmojiIcon } from '#lib/presetIcons';
   import {
     SORT_LABELS,
     MAX_LABEL,
@@ -20,8 +20,8 @@
     sortedPresets,
     toggleInList,
     validateDraft
-  } from '$lib/presets';
-  import type { Feed, PresetSourceKind, PresetsDoc, StoryPreset } from '$lib/types';
+  } from '#lib/presets';
+  import type { Feed, PresetSourceKind, PresetsDoc, StoryPreset } from '#lib/types';
 
   const KIND_KEYS: Record<PresetSourceKind, string> = {
     rss: 'views.kindRss',

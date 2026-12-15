@@ -2,9 +2,9 @@
   // One player for every video article. YouTube stays click-to-load on the
   // privacy-enhanced nocookie domain; direct files use <video>; other embeds go
   // in a sandboxed iframe loaded on tap; anything else falls back to a link.
-  import { planPlayer, safeHttpUrl } from '$lib/video';
-  import type { VideoProvider } from '$lib/types';
-  import { t } from '$lib/i18n';
+  import { planPlayer, safeHttpUrl } from '#lib/video';
+  import type { VideoProvider } from '#lib/types';
+  import { t } from '#lib/i18n';
 
   let {
     videoId = null,

@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, getToken } from '$lib/api';
-  import { currentUser } from '$lib/stores';
-  import { t, tNow, fmt, LOCALES, setLocale } from '$lib/i18n';
-  import StoryViewsSettings from '$lib/components/StoryViewsSettings.svelte';
-  import TopicRulesSettings from '$lib/components/TopicRulesSettings.svelte';
-  import type { Category, CategorySuggestion, MailAccount, ManagedUser, ReaderAccount } from '$lib/types';
+  import { api, getToken } from '#lib/api';
+  import { currentUser } from '#lib/stores';
+  import { t, tNow, fmt, LOCALES, setLocale } from '#lib/i18n';
+  import StoryViewsSettings from '#lib/components/StoryViewsSettings.svelte';
+  import TopicRulesSettings from '#lib/components/TopicRulesSettings.svelte';
+  import type { Category, CategorySuggestion, MailAccount, ManagedUser, ReaderAccount } from '#lib/types';
 
   let language = $state('');
   let uiLanguage = $state('');

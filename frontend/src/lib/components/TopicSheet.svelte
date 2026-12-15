@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { api } from '$lib/api';
-  import { radarStateBadges } from '$lib/constellation';
-  import { t } from '$lib/i18n';
-  import { removeRuleAsking } from '$lib/ruleRemoval';
-  import type { Topic, TopicDuration, TopicMode, TopicPreview } from '$lib/types';
+  import { api } from '#lib/api';
+  import { radarStateBadges } from '#lib/constellation';
+  import { t } from '#lib/i18n';
+  import { removeRuleAsking } from '#lib/ruleRemoval';
+  import type { Topic, TopicDuration, TopicMode, TopicPreview } from '#lib/types';
 
   let {
     topic,

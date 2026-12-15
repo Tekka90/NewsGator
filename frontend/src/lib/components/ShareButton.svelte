@@ -13,8 +13,8 @@
    *  `text` when `url` is present.
    *
    *  Always available — unlike Readeck there is nothing to configure. */
-  import { api } from '$lib/api';
-  import { t, fmt, tNow } from '$lib/i18n';
+  import { api } from '#lib/api';
+  import { t, fmt, tNow } from '#lib/i18n';
 
   function langLabel(code: string, name: string, f: { languageName: (c: string) => string }) {
     try {

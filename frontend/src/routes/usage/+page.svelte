@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
-  import { currentUser } from '$lib/stores';
-  import type { UsageByFeed, UsageDailyRow, UsageSummary } from '$lib/types';
-  import { t, fmt, tNow } from '$lib/i18n';
+  import { api } from '#lib/api';
+  import { currentUser } from '#lib/stores';
+  import type { UsageByFeed, UsageDailyRow, UsageSummary } from '#lib/types';
+  import { t, fmt, tNow } from '#lib/i18n';
 
   let summaries = $state<Partial<Record<'day' | 'month' | 'all', UsageSummary>>>({});
   let dailyRows = $state<UsageDailyRow[]>([]);

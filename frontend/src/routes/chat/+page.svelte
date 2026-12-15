@@ -5,9 +5,9 @@
    *  History is stored server-side (per user) so it follows the user across
    *  devices; this page loads it on mount and appends each new turn. */
   import { onMount, tick } from 'svelte';
-  import { api, faviconUrl } from '$lib/api';
-  import type { ChatStory } from '$lib/types';
-  import { t, tNow } from '$lib/i18n';
+  import { api, faviconUrl } from '#lib/api';
+  import type { ChatStory } from '#lib/types';
+  import { t, tNow } from '#lib/i18n';
 
   type Turn =
     | { role: 'user'; text: string }

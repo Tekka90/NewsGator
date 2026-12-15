@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { api, faviconUrl, imageSrc } from '$lib/api';
-  import { currentUser } from '$lib/stores';
-  import VideoPlayer from '$lib/components/VideoPlayer.svelte';
-  import { formatDuration, providerLabel } from '$lib/video';
-  import ReadeckIcon from '$lib/components/ReadeckIcon.svelte';
-  import ShareButton from '$lib/components/ShareButton.svelte';
-  import PresetBar from '$lib/components/PresetBar.svelte';
-  import { t, tNow } from '$lib/i18n';
+  import { api, faviconUrl, imageSrc } from '#lib/api';
+  import { currentUser } from '#lib/stores';
+  import VideoPlayer from '#lib/components/VideoPlayer.svelte';
+  import { formatDuration, providerLabel } from '#lib/video';
+  import ReadeckIcon from '#lib/components/ReadeckIcon.svelte';
+  import ShareButton from '#lib/components/ShareButton.svelte';
+  import PresetBar from '#lib/components/PresetBar.svelte';
+  import { t, tNow } from '#lib/i18n';
   import {
     adjustSavedCounts,
     defaultPresets,
@@ -16,7 +16,7 @@
     SORT_LABELS,
     supportsHistory,
     type ListQuery
-  } from '$lib/presets';
+  } from '#lib/presets';
   import type {
     Category,
     FeedOption,
@@ -24,7 +24,7 @@
     PresetSort,
     StoryListItem,
     StoryPreset
-  } from '$lib/types';
+  } from '#lib/types';
 
   let stories = $state<StoryListItem[]>([]);
   let categories = $state<Category[]>([]);

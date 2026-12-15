@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
-  import { t } from '$lib/i18n';
-  import TopicSheet from '$lib/components/TopicSheet.svelte';
-  import { removeRuleAsking } from '$lib/ruleRemoval';
-  import GroupSheet from '$lib/components/GroupSheet.svelte';
-  import type { Topic, TopicGroup, TopicMode } from '$lib/types';
+  import { api } from '#lib/api';
+  import { t } from '#lib/i18n';
+  import TopicSheet from '#lib/components/TopicSheet.svelte';
+  import { removeRuleAsking } from '#lib/ruleRemoval';
+  import GroupSheet from '#lib/components/GroupSheet.svelte';
+  import type { Topic, TopicGroup, TopicMode } from '#lib/types';
   import {
     GROUP_LIGHT,
     GROUP_SAT,
@@ -20,7 +20,7 @@
     tintHue,
     topNFlags,
     type LabelBox
-  } from '$lib/constellation';
+  } from '#lib/constellation';
 
   type View = 'mix' | 'volume' | 'unread' | 'recent';
   const VIEWS: View[] = ['mix', 'volume', 'unread', 'recent'];

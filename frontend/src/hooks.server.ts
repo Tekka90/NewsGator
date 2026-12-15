@@ -1,8 +1,7 @@
 // Production server hook: proxy /api to the backend container.
 // In dev this is handled by vite.config.ts; adapter-node needs it here.
-import { env } from '$env/dynamic/private';
-
-const BACKEND = env.BACKEND_URL ?? 'http://localhost:8000';
+// Read at runtime from the process (adapter-node); Kit 3 no longer exposes undeclared env vars.
+const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:8000';
 
 // Node's bundled undici can throw `assert(!this.paused)` from a socket 'end'
 // handler when the upstream SSE stream closes while its reader is
@@ -10,20 +9,16 @@ const BACKEND = env.BACKEND_URL ?? 'http://localhost:8000';
 // frontend process; swallow only that known case.
 const g = globalThis as typeof globalThis & {
   __ngUndiciGuard?: boolean;
-  process: {
-    on(ev: string, fn: (err: { code?: string; stack?: string; message: string }) => void): void;
-    exit(code: number): never;
-  };
 };
 if (!g.__ngUndiciGuard) {
   g.__ngUndiciGuard = true;
-  g.process.on('uncaughtException', (err) => {
+  process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
     if (err?.code === 'ERR_ASSERTION' && /undici/.test(err.stack ?? '')) {
       console.error('[proxy] ignored undici assertion:', err.message.split('\n')[0]);
       return;
     }
     console.error(err);
-    g.process.exit(1);
+    process.exit(1);
   });
 }
 

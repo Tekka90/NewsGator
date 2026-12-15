@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { api, faviconUrl, type DiscoveryEvent } from '$lib/api';
-  import type { DiscoveredFeed } from '$lib/types';
-  import { t, fmt, tNow } from '$lib/i18n';
+  import { api, faviconUrl, type DiscoveryEvent } from '#lib/api';
+  import type { DiscoveredFeed } from '#lib/types';
+  import { t, fmt, tNow } from '#lib/i18n';
 
   let {
     open = $bindable(false),
