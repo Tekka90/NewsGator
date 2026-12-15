@@ -30,6 +30,7 @@ OVERRIDABLE = {
     "embed_base_url": str,
     "embed_model": str,
     "llm_context_tokens": int,
+    "llm_paused": bool,
     "llm_trace_enabled": bool,
     "llm_trace_max_chars": int,
     "summary_language": str,

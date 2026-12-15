@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api, streamUrl } from '$lib/api';
-  import { currentUser } from '$lib/stores';
+  import { currentUser, llmPaused } from '$lib/stores';
   import { initLocale, setLocale, t } from '$lib/i18n';
   import RuleRemovalPrompt from '$lib/components/RuleRemovalPrompt.svelte';
   import '$lib/theme.css';
@@ -62,6 +62,9 @@
     source.onmessage = (msg) => {
       const payload = JSON.parse(msg.data);
       if (payload.llm_queue_depth !== undefined) queueDepth = payload.llm_queue_depth;
+      if (payload.llm_paused !== undefined) $llmPaused = payload.llm_paused;
+      if (payload.action === 'llm_paused') $llmPaused = true;
+      if (payload.action === 'llm_resumed') $llmPaused = false;
     };
   }
 
@@ -103,6 +106,9 @@
         </svg>
       </button>
     </nav>
+    {#if $llmPaused}
+      <div class="pausebanner" role="status">⏸ {$t('nav.llmPaused')}</div>
+    {/if}
     <main>{@render children()}</main>
   </div>
 {/if}
@@ -228,6 +234,14 @@
     color: var(--gator-gold);
     font-size: 0.85em;
     font-weight: 600;
+  }
+  .pausebanner {
+    background: var(--gator-gold);
+    color: var(--gator-forest-dark);
+    padding: 0.6rem 1rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-align: center;
   }
   main {
     max-width: 960px;

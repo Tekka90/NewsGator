@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     embed_base_url: str | None = None  # defaults to llm_base_url when unset
     embed_model: str = "bge-m3"
     llm_timeout_s: float = 120.0
+    # Maintenance switch: while true NO request is sent to the LLM/embedding server
+    # (workers wait, queues keep filling, ingestion/reading keep working).
+    # Runtime-toggled via /api/activity/llm-pause; LLM_PAUSED in env locks it.
+    llm_paused: bool = False
     # Usable context window (tokens) of LLM_MODEL. Article text beyond what fits
     # (minus reserved output + prompt) is condensed map-reduce style before
     # summarising (services/llm_budget.py). Minimum 2048.

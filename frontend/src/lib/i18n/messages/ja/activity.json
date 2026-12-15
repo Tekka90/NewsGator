@@ -3,10 +3,14 @@
   "live": "ライブ",
   "reconnecting": "再接続中…",
   "queueLabel": "LLMキュー:",
-  "queueWaiting": { "other": "件の記事が待機中または処理中" },
+  "queueWaiting": {
+    "other": "件の記事が待機中または処理中"
+  },
   "allComponents": "すべてのコンポーネント",
   "llmInteractions": "LLMのやり取り",
-  "attempts": { "other": "{count}回試行" },
+  "attempts": {
+    "other": "{count}回試行"
+  },
   "systemPrompt": "システムプロンプト",
   "userPrompt": "ユーザープロンプト",
   "chars": "{count}文字",
@@ -23,5 +27,11 @@
   "colArticle": "記事",
   "partial": "一部のみ",
   "reprocess": "再処理",
-  "noActivity": "アクティビティはまだありません。パイプラインの実行中、イベントがここにリアルタイムで表示されます。"
+  "noActivity": "アクティビティはまだありません。パイプラインの実行中、イベントがここにリアルタイムで表示されます。",
+  "pausedTitle": "処理を一時停止中",
+  "pauseAction": "処理を一時停止",
+  "resumeAction": "処理を再開",
+  "pauseHint": "LLMサーバーへのすべてのリクエストを停止します（メンテナンス用）。閲覧と取り込みは継続し、記事はキューで待機します。",
+  "pauseEnvLocked": "環境変数 LLM_PAUSED で設定されています。サーバー側で変更してください。",
+  "pausedState": "一時停止中 — LLMサーバーにはリクエストを送信していません。"
 }

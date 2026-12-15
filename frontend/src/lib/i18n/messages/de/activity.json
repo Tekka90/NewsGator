@@ -3,10 +3,16 @@
   "live": "live",
   "reconnecting": "Verbindung wird wiederhergestellt…",
   "queueLabel": "LLM-Warteschlange:",
-  "queueWaiting": { "one": "Artikel wartet oder wird verarbeitet", "other": "Artikel warten oder werden verarbeitet" },
+  "queueWaiting": {
+    "one": "Artikel wartet oder wird verarbeitet",
+    "other": "Artikel warten oder werden verarbeitet"
+  },
   "allComponents": "alle Komponenten",
   "llmInteractions": "LLM-Interaktionen",
-  "attempts": { "one": "{count} Versuch", "other": "{count} Versuche" },
+  "attempts": {
+    "one": "{count} Versuch",
+    "other": "{count} Versuche"
+  },
   "systemPrompt": "System-Prompt",
   "userPrompt": "Benutzer-Prompt",
   "chars": "{count} Zeichen",
@@ -23,5 +29,11 @@
   "colArticle": "Artikel",
   "partial": "teilweise",
   "reprocess": "neu verarbeiten",
-  "noActivity": "Noch keine Aktivität — Ereignisse erscheinen hier in Echtzeit, während die Pipeline läuft."
+  "noActivity": "Noch keine Aktivität — Ereignisse erscheinen hier in Echtzeit, während die Pipeline läuft.",
+  "pausedTitle": "Verarbeitung pausiert",
+  "pauseAction": "Verarbeitung pausieren",
+  "resumeAction": "Verarbeitung fortsetzen",
+  "pauseHint": "Alle Anfragen an den LLM-Server anhalten (Wartung). Lesen und Abruf funktionieren weiter; Artikel warten in der Warteschlange.",
+  "pauseEnvLocked": "Über die Umgebungsvariable LLM_PAUSED gesetzt – auf dem Server ändern.",
+  "pausedState": "Pausiert – es werden keine Anfragen an den LLM-Server gesendet."
 }

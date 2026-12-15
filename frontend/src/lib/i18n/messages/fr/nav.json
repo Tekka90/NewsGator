@@ -7,5 +7,6 @@
   "activity": "Activité",
   "usage": "Utilisation",
   "settings": "Réglages",
-  "logout": "Se déconnecter"
+  "logout": "Se déconnecter",
+  "llmPaused": "Traitement en pause — le serveur d’IA est en maintenance. Les nouveaux articles continuent d’arriver et sont mis en file d’attente ; les résumés reprendront automatiquement ensuite."
 }

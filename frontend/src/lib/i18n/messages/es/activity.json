@@ -3,10 +3,16 @@
   "live": "en vivo",
   "reconnecting": "reconectando…",
   "queueLabel": "Cola LLM:",
-  "queueWaiting": { "one": "artículo en espera o procesándose", "other": "artículos en espera o procesándose" },
+  "queueWaiting": {
+    "one": "artículo en espera o procesándose",
+    "other": "artículos en espera o procesándose"
+  },
   "allComponents": "todos los componentes",
   "llmInteractions": "Interacciones LLM",
-  "attempts": { "one": "{count} intento", "other": "{count} intentos" },
+  "attempts": {
+    "one": "{count} intento",
+    "other": "{count} intentos"
+  },
   "systemPrompt": "Prompt del sistema",
   "userPrompt": "Prompt del usuario",
   "chars": "{count} caracteres",
@@ -23,5 +29,11 @@
   "colArticle": "Artículo",
   "partial": "parcial",
   "reprocess": "reprocesar",
-  "noActivity": "Aún no hay actividad: los eventos aparecen aquí en tiempo real mientras se ejecuta el pipeline."
+  "noActivity": "Aún no hay actividad: los eventos aparecen aquí en tiempo real mientras se ejecuta el pipeline.",
+  "pausedTitle": "Procesamiento en pausa",
+  "pauseAction": "Pausar el procesamiento",
+  "resumeAction": "Reanudar el procesamiento",
+  "pauseHint": "Detiene todas las solicitudes al servidor LLM (mantenimiento). La lectura y la ingesta siguen funcionando; los artículos esperan en cola.",
+  "pauseEnvLocked": "Definido mediante la variable de entorno LLM_PAUSED: cámbiala en el servidor.",
+  "pausedState": "En pausa: no se envía ninguna solicitud al servidor LLM."
 }

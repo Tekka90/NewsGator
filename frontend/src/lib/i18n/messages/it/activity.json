@@ -3,10 +3,16 @@
   "live": "in diretta",
   "reconnecting": "riconnessione…",
   "queueLabel": "Coda LLM:",
-  "queueWaiting": { "one": "articolo in attesa o in elaborazione", "other": "articoli in attesa o in elaborazione" },
+  "queueWaiting": {
+    "one": "articolo in attesa o in elaborazione",
+    "other": "articoli in attesa o in elaborazione"
+  },
   "allComponents": "tutti i componenti",
   "llmInteractions": "Interazioni LLM",
-  "attempts": { "one": "{count} tentativo", "other": "{count} tentativi" },
+  "attempts": {
+    "one": "{count} tentativo",
+    "other": "{count} tentativi"
+  },
   "systemPrompt": "Prompt di sistema",
   "userPrompt": "Prompt utente",
   "chars": "{count} caratteri",
@@ -23,5 +29,11 @@
   "colArticle": "Articolo",
   "partial": "parziale",
   "reprocess": "rielabora",
-  "noActivity": "Ancora nessuna attività: gli eventi compaiono qui in tempo reale durante l’esecuzione della pipeline."
+  "noActivity": "Ancora nessuna attività: gli eventi compaiono qui in tempo reale durante l’esecuzione della pipeline.",
+  "pausedTitle": "Elaborazione in pausa",
+  "pauseAction": "Metti in pausa l’elaborazione",
+  "resumeAction": "Riprendi l’elaborazione",
+  "pauseHint": "Sospende ogni richiesta al server LLM (manutenzione). Lettura e acquisizione continuano; gli articoli restano in coda.",
+  "pauseEnvLocked": "Impostato tramite la variabile d’ambiente LLM_PAUSED: modificala sul server.",
+  "pausedState": "In pausa: nessuna richiesta viene inviata al server LLM."
 }

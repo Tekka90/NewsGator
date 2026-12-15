@@ -7,5 +7,6 @@
   "activity": "Aktivität",
   "usage": "Nutzung",
   "settings": "Einstellungen",
-  "logout": "Abmelden"
+  "logout": "Abmelden",
+  "llmPaused": "Verarbeitung pausiert – der KI-Server wird gewartet. Neue Artikel treffen weiter ein und werden eingereiht; die Zusammenfassungen werden danach automatisch fortgesetzt."
 }

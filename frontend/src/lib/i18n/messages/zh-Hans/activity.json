@@ -3,10 +3,14 @@
   "live": "实时",
   "reconnecting": "正在重新连接…",
   "queueLabel": "LLM 队列：",
-  "queueWaiting": { "other": "篇文章等待或处理中" },
+  "queueWaiting": {
+    "other": "篇文章等待或处理中"
+  },
   "allComponents": "所有组件",
   "llmInteractions": "LLM 交互",
-  "attempts": { "other": "{count} 次尝试" },
+  "attempts": {
+    "other": "{count} 次尝试"
+  },
   "systemPrompt": "系统提示词",
   "userPrompt": "用户提示词",
   "chars": "{count} 个字符",
@@ -23,5 +27,11 @@
   "colArticle": "文章",
   "partial": "部分",
   "reprocess": "重新处理",
-  "noActivity": "尚无活动——流水线运行时，事件会实时显示在这里。"
+  "noActivity": "尚无活动——流水线运行时，事件会实时显示在这里。",
+  "pausedTitle": "处理已暂停",
+  "pauseAction": "暂停处理",
+  "resumeAction": "恢复处理",
+  "pauseHint": "暂停向 LLM 服务器发送所有请求（维护用）。阅读和抓取照常进行，文章在队列中等待。",
+  "pauseEnvLocked": "已通过环境变量 LLM_PAUSED 设置——请在服务器上修改。",
+  "pausedState": "已暂停——不会向 LLM 服务器发送任何请求。"
 }

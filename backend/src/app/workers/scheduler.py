@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.db import get_session
 from app.models import Feed
-from app.services import activity
+from app.services import activity, llm_client
 from app.services.cluster import freeze_old_stories
 from app.services.ingest import is_due, poll_feed
 from app.services.retention import purge_old_data
@@ -35,6 +35,8 @@ async def mail_poll_sweep() -> None:
     """Poll every enabled per-user IMAP account for newsletters (SPEC §9)."""
     from app.services.mailnews import poll_all_accounts
 
+    if llm_client.is_paused():
+        return  # newsletter processing needs the LLM; messages stay unread-by-us
     await poll_all_accounts()
 
 
@@ -58,6 +60,8 @@ async def topic_refresh_sweep() -> None:
     """Discover/fade topics and expire user mute/follow rules (Topic Radar)."""
     from app.services.topics import refresh_topics
 
+    if llm_client.is_paused():
+        return
     async for session in get_session():
         await refresh_topics(session)
         break
@@ -72,6 +76,8 @@ async def llm_backlog_sweep() -> None:
     """
     from app.services.process import enqueue_backlog
 
+    if llm_client.is_paused():
+        return
     async for session in get_session():
         requeued = await enqueue_backlog(session)
         if requeued:

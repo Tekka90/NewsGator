@@ -3,10 +3,14 @@
   "live": "실시간",
   "reconnecting": "다시 연결 중…",
   "queueLabel": "LLM 대기열:",
-  "queueWaiting": { "other": "개 기사 대기 중 또는 처리 중" },
+  "queueWaiting": {
+    "other": "개 기사 대기 중 또는 처리 중"
+  },
   "allComponents": "모든 구성 요소",
   "llmInteractions": "LLM 상호작용",
-  "attempts": { "other": "{count}회 시도" },
+  "attempts": {
+    "other": "{count}회 시도"
+  },
   "systemPrompt": "시스템 프롬프트",
   "userPrompt": "사용자 프롬프트",
   "chars": "{count}자",
@@ -23,5 +27,11 @@
   "colArticle": "기사",
   "partial": "일부",
   "reprocess": "다시 처리",
-  "noActivity": "아직 활동이 없습니다. 파이프라인이 실행되는 동안 이벤트가 여기에 실시간으로 표시됩니다."
+  "noActivity": "아직 활동이 없습니다. 파이프라인이 실행되는 동안 이벤트가 여기에 실시간으로 표시됩니다.",
+  "pausedTitle": "처리 일시 중지됨",
+  "pauseAction": "처리 일시 중지",
+  "resumeAction": "처리 재개",
+  "pauseHint": "LLM 서버로 가는 모든 요청을 중단합니다(점검용). 읽기와 수집은 계속되며 기사는 대기열에서 기다립니다.",
+  "pauseEnvLocked": "환경 변수 LLM_PAUSED로 설정됨 — 서버에서 변경하세요.",
+  "pausedState": "일시 중지됨 — LLM 서버로 요청을 보내지 않습니다."
 }

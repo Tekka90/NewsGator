@@ -129,3 +129,40 @@ async def test_prune_ring_buffer(db_session) -> None:
 
         count = await s.scalar(select(func.count(ActivityEvent.id)))
         assert count is not None and count <= 5
+
+
+async def test_llm_pause_toggle_and_gate(client: AsyncClient) -> None:
+    import pytest
+
+    from app.core.config import settings
+    from app.services import llm_client
+
+    await setup_admin(client)
+    try:
+        r = await client.get("/api/activity/llm-pause")
+        assert r.json()["paused"] is False
+
+        r = await client.put("/api/activity/llm-pause", json={"paused": True})
+        assert r.status_code == 200 and r.json()["paused"] is True
+        assert (await client.get("/api/activity/recent")).json()["llm_paused"] is True
+
+        with pytest.raises(llm_client.LLMPausedError):
+            await llm_client.embed(["x"])
+        # user-facing LLM endpoints answer 503 with a machine-readable code
+        r = await client.post("/api/chat", json={"question": "hi"})
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "llm_paused"
+
+        r = await client.put("/api/activity/llm-pause", json={"paused": False})
+        assert r.json()["paused"] is False
+    finally:
+        settings.llm_paused = False
+
+
+async def test_llm_pause_requires_admin_and_env_lock(
+    client: AsyncClient, monkeypatch
+) -> None:
+    assert (await client.put("/api/activity/llm-pause", json={"paused": True})).status_code == 401
+    await setup_admin(client)
+    monkeypatch.setenv("LLM_PAUSED", "true")
+    r = await client.put("/api/activity/llm-pause", json={"paused": False})
+    assert r.status_code == 409

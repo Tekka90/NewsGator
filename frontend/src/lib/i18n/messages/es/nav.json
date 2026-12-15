@@ -7,5 +7,6 @@
   "activity": "Actividad",
   "usage": "Uso",
   "settings": "Ajustes",
-  "logout": "Cerrar sesión"
+  "logout": "Cerrar sesión",
+  "llmPaused": "Procesamiento en pausa: el servidor de IA está en mantenimiento. Los artículos nuevos siguen llegando y se ponen en cola; los resúmenes se reanudarán automáticamente después."
 }

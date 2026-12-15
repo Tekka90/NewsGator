@@ -3,10 +3,16 @@
   "live": "en direct",
   "reconnecting": "reconnexion…",
   "queueLabel": "File LLM :",
-  "queueWaiting": { "one": "article en attente ou en cours", "other": "articles en attente ou en cours" },
+  "queueWaiting": {
+    "one": "article en attente ou en cours",
+    "other": "articles en attente ou en cours"
+  },
   "allComponents": "tous les composants",
   "llmInteractions": "Interactions LLM",
-  "attempts": { "one": "{count} tentative", "other": "{count} tentatives" },
+  "attempts": {
+    "one": "{count} tentative",
+    "other": "{count} tentatives"
+  },
   "systemPrompt": "Prompt système",
   "userPrompt": "Prompt utilisateur",
   "chars": "{count} caractères",
@@ -23,5 +29,11 @@
   "colArticle": "Article",
   "partial": "partiel",
   "reprocess": "retraiter",
-  "noActivity": "Aucune activité pour l’instant — les événements apparaissent ici en temps réel pendant le traitement."
+  "noActivity": "Aucune activité pour l’instant — les événements apparaissent ici en temps réel pendant le traitement.",
+  "pausedTitle": "Traitement en pause",
+  "pauseAction": "Mettre en pause le traitement",
+  "resumeAction": "Reprendre le traitement",
+  "pauseHint": "Suspend toute requête vers le serveur LLM (maintenance). La lecture et la collecte continuent ; les articles attendent en file.",
+  "pauseEnvLocked": "Défini via la variable d’environnement LLM_PAUSED — à modifier sur le serveur.",
+  "pausedState": "En pause — aucune requête n’est envoyée au serveur LLM."
 }

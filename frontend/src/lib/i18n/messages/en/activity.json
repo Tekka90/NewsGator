@@ -3,10 +3,16 @@
   "live": "live",
   "reconnecting": "reconnecting…",
   "queueLabel": "LLM queue:",
-  "queueWaiting": { "one": "article waiting or processing", "other": "articles waiting or processing" },
+  "queueWaiting": {
+    "one": "article waiting or processing",
+    "other": "articles waiting or processing"
+  },
   "allComponents": "all components",
   "llmInteractions": "LLM interactions",
-  "attempts": { "one": "{count} attempt", "other": "{count} attempts" },
+  "attempts": {
+    "one": "{count} attempt",
+    "other": "{count} attempts"
+  },
   "systemPrompt": "System prompt",
   "userPrompt": "User prompt",
   "chars": "{count} chars",
@@ -23,5 +29,11 @@
   "colArticle": "Article",
   "partial": "partial",
   "reprocess": "reprocess",
-  "noActivity": "No activity yet — events appear here in real time as the pipeline runs."
+  "noActivity": "No activity yet — events appear here in real time as the pipeline runs.",
+  "pausedTitle": "Processing paused",
+  "pauseAction": "Pause processing",
+  "resumeAction": "Resume processing",
+  "pauseHint": "Pause all requests to the LLM server (maintenance). Reading and ingestion keep working; queued articles wait.",
+  "pauseEnvLocked": "Set via the LLM_PAUSED environment variable — change it on the server.",
+  "pausedState": "Paused — no requests are sent to the LLM server."
 }

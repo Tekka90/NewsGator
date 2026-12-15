@@ -350,7 +350,8 @@ def test_stream_query_auth_and_actual_chat_activity(live: httpx.Client) -> None:
             assert response.headers["content-type"].startswith("text/event-stream")
             lines = response.iter_lines()
             assert next(lines) == "event: hello"
-            assert json.loads(next(lines).removeprefix("data: ")) == {"llm_queue_depth": 0}
+            hello = json.loads(next(lines).removeprefix("data: "))
+            assert hello == {"llm_queue_depth": 0, "llm_paused": False}
             assert live.post("/api/chat", json={"question": "Stream?"}).status_code == 200
             for line in lines:
                 if line.startswith("data: "):
@@ -361,7 +362,8 @@ def test_stream_query_auth_and_actual_chat_activity(live: httpx.Client) -> None:
                     break
     rss = live.get("/api/feed.xml", params={"token": token})
     assert rss.status_code == 200 and "story:1" in rss.text
-    assert set(live.get("/api/activity/recent").json()) == {"events", "llm_queue_depth"}
+    recent_keys = set(live.get("/api/activity/recent").json())
+    assert recent_keys == {"events", "llm_queue_depth", "llm_paused"}
 
 
 def test_share_and_fake_readeck_preserve_real_response_contract(live: httpx.Client) -> None:
