@@ -174,7 +174,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Package chart with the release version
         env:
           VERSION: ${{ needs.merge.outputs.version }}
