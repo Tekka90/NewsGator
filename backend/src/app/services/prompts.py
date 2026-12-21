@@ -58,14 +58,24 @@ def summarize_article(
     lang_code: str | None = None,
     media_kind: str | None = None,
 ) -> tuple[str, str]:
-    """Per-article summary + category. Returns (system, user).
+    """Per-article summary + category + headline (one LLM call). Returns (system, user).
 
     The text is sent whole: the caller (process.summarize_article) condenses anything that
     does not fit the model context (services/llm_budget.py) before calling this.
     """
     lang = summary_language_name(lang_code)
     guidance = f"\n{VIDEO_GUIDANCE}\n" if media_kind == MEDIA_KIND_VIDEO else ""
+    headline_guidance = (
+        " For the headline: neutral and factual, based on what is actually said; do not "
+        "reuse or imitate the original video title; no clickbait, no questions."
+        if media_kind == MEDIA_KIND_VIDEO
+        else ""
+    )
     categories = ", ".join(taxonomy)
+    json_example = (
+        '{"summary": "...", "category": "...", "suggested_category": "... or null", '
+        '"headline": "..."}'
+    )
     system = (
         f"You are a news summarizer for a personal news reader. Always write in {lang}. "
         "Reply with ONLY a valid JSON object."
@@ -80,7 +90,10 @@ Otherwise set "suggested_category" to null. Do not propose a new category just
 because a listed one is a loose fit; only when the article is clearly about a
 recurring topic none of them cover.
 
-Reply with JSON: {{"summary": "...", "category": "...", "suggested_category": "... or null"}}
+Also write one short headline ({_headline_words()}) in {lang} capturing the story,
+based on the summary you just wrote.{headline_guidance}
+
+Reply with JSON: {json_example}
 
 Article title: {title}
 
@@ -374,7 +387,6 @@ Stories:
 
 Question: {question}"""
     return system, user
-
 
 
 def discovery_translate_term(term: str, lang_code: str) -> tuple[str, str]:

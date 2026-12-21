@@ -9,7 +9,14 @@ from sqlalchemy import select
 from tests.test_ingest import _make_feed
 
 from app.core.config import settings
-from app.models import SEED_CATEGORIES, ActivityEvent, Article, Category, CategorySuggestion
+from app.models import (
+    SEED_CATEGORIES,
+    ActivityEvent,
+    Article,
+    Category,
+    CategorySuggestion,
+    Story,
+)
 from app.services import cluster, llm_client, process, prompts
 from app.services.vectorstore import InMemoryVectorStore, cosine_similarity
 
@@ -121,6 +128,14 @@ def test_prompt_requests_suggested_category(monkeypatch: pytest.MonkeyPatch) -> 
     assert "suggested_category" in user
 
 
+def test_prompt_requests_headline_with_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headline is part of the single summarize call, not a second LLM call."""
+    _system, user = prompts.summarize_article("T", "x", ["Tech"])
+    assert '"headline"' in user
+    assert "max 12 words" in user  # settings.headline_max_words default
+    assert "based on the summary you just wrote" in user
+
+
 # --- processing pipeline ---
 
 
@@ -147,7 +162,7 @@ def _mock_llm(
     monkeypatch: pytest.MonkeyPatch, summary: str = "A summary.", category: str = "Tech"
 ) -> None:
     async def fake_chat_json(system: str, user: str, model: str | None = None):
-        return {"summary": summary, "category": category}, 42
+        return {"summary": summary, "category": category, "headline": "A headline."}, 42
 
     async def fake_embed(texts: list[str], model: str | None = None):
         return [np.linspace(0, 1, 1024).tolist() for _ in texts]
@@ -161,10 +176,11 @@ async def test_process_article_summarize_and_embed(
 ) -> None:
     _mock_llm(monkeypatch)
 
+    chat_calls: list[str] = []
+
     async def fake_chat_json(system: str, user: str, model: str | None = None):
-        if "headline" in user.lower():
-            return {"headline": "Story headline"}, 5
-        return {"summary": "A summary.", "category": "Tech"}, 42
+        chat_calls.append(user)
+        return {"summary": "A summary.", "category": "Tech", "headline": "Story headline"}, 42
 
     monkeypatch.setattr(process.llm_client, "chat_json", fake_chat_json)
 
@@ -180,16 +196,17 @@ async def test_process_article_summarize_and_embed(
         a = await s.get(Article, article.id)
         assert a is not None
         assert a.summary == "A summary."
+        assert a.headline == "Story headline"
         assert a.category == "Tech"
         assert a.processing_state == "clustered"  # M4: pipeline runs through clustering
         assert a.language != ""
         assert a.story_id is not None
+        # One chat call (summarize+headline), not a second headline call.
+        assert len(chat_calls) == 1
+        story = await s.get(Story, a.story_id)
+        assert story is not None and story.title == "Story headline"
 
-        actions = (
-            await s.scalars(
-                select(ActivityEvent.action)
-            )
-        ).all()
+        actions = (await s.scalars(select(ActivityEvent.action))).all()
         assert "summarize_start" in actions
         assert "summarize_done" in actions
         assert "embed_done" in actions
@@ -203,9 +220,12 @@ async def test_process_article_records_category_suggestion(
     _mock_llm(monkeypatch)
 
     async def fake_chat_json(system: str, user: str, model: str | None = None):
-        if "headline" in user.lower():
-            return {"headline": "Story headline"}, 5
-        return {"summary": "A summary.", "category": "Tech", "suggested_category": "Apple"}, 42
+        return {
+            "summary": "A summary.",
+            "category": "Tech",
+            "suggested_category": "Apple",
+            "headline": "Story headline",
+        }, 42
 
     monkeypatch.setattr(process.llm_client, "chat_json", fake_chat_json)
 
@@ -234,9 +254,12 @@ async def test_process_article_skips_suggestion_matching_taxonomy(
     _mock_llm(monkeypatch)
 
     async def fake_chat_json(system: str, user: str, model: str | None = None):
-        if "headline" in user.lower():
-            return {"headline": "Story headline"}, 5
-        return {"summary": "A summary.", "category": "Tech", "suggested_category": "tech."}, 42
+        return {
+            "summary": "A summary.",
+            "category": "Tech",
+            "suggested_category": "tech.",
+            "headline": "Story headline",
+        }, 42
 
     monkeypatch.setattr(process.llm_client, "chat_json", fake_chat_json)
 
@@ -273,10 +296,11 @@ async def test_process_article_resumes_from_summarized(
 
     async def fake_chat_json(system: str, user: str, model: str | None = None):
         nonlocal summarize_called
-        if "headline" in user.lower():
-            return {"headline": "Story headline"}, 5
-        summarize_called = True
-        return {"summary": "A summary.", "category": "Tech"}, 42
+        if "summarize the following" in user.lower():
+            summarize_called = True
+            return {"summary": "A summary.", "category": "Tech", "headline": "H"}, 42
+        # No stored headline on this pre-set article → fallback headline call.
+        return {"headline": "Story headline"}, 5
 
     monkeypatch.setattr(process.llm_client, "chat_json", fake_chat_json)
 
@@ -308,6 +332,7 @@ async def test_process_article_timeout_emits_error_and_preserves_state(
     db_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Article processing timeout logs an error activity and leaves state retryable."""
+
     async def slow_chat(*args, **kwargs):
         raise TimeoutError("LLM call timed out")
 
@@ -327,9 +352,7 @@ async def test_process_article_timeout_emits_error_and_preserves_state(
         assert a is not None
         assert a.processing_state == "fulltext"
         actions = (
-            await s.scalars(
-                select(ActivityEvent.action).where(ActivityEvent.level == "error")
-            )
+            await s.scalars(select(ActivityEvent.action).where(ActivityEvent.level == "error"))
         ).all()
         assert "process_timeout" in actions
 
@@ -365,9 +388,7 @@ async def test_summarize_llm_error_leaves_retryable(
         assert a.processing_state == "fulltext"  # retryable
         assert a.summary is None
         actions = (
-            await s.scalars(
-                select(ActivityEvent.action).where(ActivityEvent.level == "error")
-            )
+            await s.scalars(select(ActivityEvent.action).where(ActivityEvent.level == "error"))
         ).all()
         assert "summarize_error" in actions
 

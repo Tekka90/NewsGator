@@ -66,6 +66,7 @@ async def _embedded_article(
     summary: str,
     title: str = "An article",
     image_url: str | None = None,
+    headline: str | None = None,
 ) -> Article:
     n = next(_counter)
     async with factory() as s:
@@ -79,6 +80,7 @@ async def _embedded_article(
             title=title,
             image_url=image_url,
             summary=summary,
+            headline=headline,
             processing_state="embedded",
         )
         s.add(article)
@@ -96,6 +98,7 @@ def _mock_llm(
     merged_summary: str = "Merged summary.",
     merged_headline: str | None = None,
     headline: str = "A headline",
+    record: list[str] | None = None,
 ) -> None:
     """Mock LLM: embed returns per-text vectors keyed by exact text, else default."""
     vectors = vectors or {}
@@ -105,6 +108,8 @@ def _mock_llm(
         return [vectors.get(t, default) for t in texts]
 
     async def fake_chat_json(system: str, user: str, model: str | None = None):
+        if record is not None:
+            record.append(user)
         lowered = user.lower()
         if "same specific news event" in lowered:
             return {"same_event": same_event}, 10
@@ -143,9 +148,25 @@ async def test_new_article_creates_story(db_session, store, monkeypatch) -> None
         assert dec is not None and dec.decision == "new"
 
 
-async def test_similar_article_attaches_and_bumps_version(
+async def test_new_article_reuses_stored_headline_without_llm_call(
     db_session, store, monkeypatch
 ) -> None:
+    """Headline from the summarize call is reused; no headline LLM call."""
+    record: list[str] = []
+    _mock_llm(monkeypatch, default_vec=unit_vec(3), record=record)
+    article = await _embedded_article(
+        db_session, "Apple launched the iPhone 18.", headline="Stored headline"
+    )
+
+    async with db_session() as s:
+        await cluster.cluster_article(s, article.id)
+        story = await s.scalar(select(Story))
+        assert story is not None
+        assert story.title == "Stored headline"
+    assert record == []  # no chat calls at all for a new story
+
+
+async def test_similar_article_attaches_and_bumps_version(db_session, store, monkeypatch) -> None:
     vec = unit_vec(2)
     monkeypatch.setattr(settings, "tau_attach", 0.8)
     monkeypatch.setattr(settings, "tau_gray", 0.5)
@@ -252,9 +273,7 @@ async def test_duplicate_info_does_not_bump_version(db_session, store, monkeypat
         story = await s.scalar(select(Story))
         assert story is not None
         assert story.version == 1  # no new facts → no bump (invariant 3)
-        count = await s.scalar(
-            select(StoryRevision).where(StoryRevision.story_id == story.id)
-        )
+        count = await s.scalar(select(StoryRevision).where(StoryRevision.story_id == story.id))
         assert count is not None
 
 
@@ -278,17 +297,13 @@ async def test_gray_zone_llm_confirmation(db_session, store, monkeypatch) -> Non
         await cluster.cluster_article(s, a1.id)
         await cluster.cluster_article(s, a2.id)
         dec = await s.scalar(
-            select(ClusterDecision).where(
-                ClusterDecision.decision == "attach_confirmed"
-            )
+            select(ClusterDecision).where(ClusterDecision.decision == "attach_confirmed")
         )
         assert dec is not None
         assert (await s.get(Article, a2.id)).story_id == (await s.get(Article, a1.id)).story_id
 
 
-async def test_gray_zone_llm_rejects_creates_new_story(
-    db_session, store, monkeypatch
-) -> None:
+async def test_gray_zone_llm_rejects_creates_new_story(db_session, store, monkeypatch) -> None:
     monkeypatch.setattr(settings, "tau_attach", 0.9)
     monkeypatch.setattr(settings, "tau_gray", 0.5)
     _mock_llm(
@@ -346,9 +361,7 @@ async def test_freeze_old_stories(db_session, store, monkeypatch) -> None:
         story = await s.scalar(select(Story))
         assert story is not None
         assert story.is_frozen is False
-        story.first_seen_at = story.first_seen_at - timedelta(
-            hours=settings.freeze_after_hours + 1
-        )
+        story.first_seen_at = story.first_seen_at - timedelta(hours=settings.freeze_after_hours + 1)
         await s.commit()
         n = await cluster.freeze_old_stories(s)
         assert n == 1
@@ -429,11 +442,13 @@ async def test_stories_feed_filter_and_options(client: AsyncClient, db_session) 
         f3 = Feed(url="https://lonely.example.com/rss", title="Lonely")
         s.add_all([f1, f2, f3])
         await s.flush()
-        s.add_all([
-            UserFeed(user_id=1, feed_id=f1.id),
-            UserFeed(user_id=1, feed_id=f2.id),
-            UserFeed(user_id=1, feed_id=f3.id),
-        ])
+        s.add_all(
+            [
+                UserFeed(user_id=1, feed_id=f1.id),
+                UserFeed(user_id=1, feed_id=f2.id),
+                UserFeed(user_id=1, feed_id=f3.id),
+            ]
+        )
         s1 = Story(title="Only feed 1", summary="")
         s2 = Story(title="Feeds 1+2", summary="")
         s.add_all([s1, s2])
@@ -441,8 +456,12 @@ async def test_stories_feed_filter_and_options(client: AsyncClient, db_session) 
 
         def art(feed: Feed, story: Story, guid: str) -> Article:
             return Article(
-                feed_id=feed.id, guid=guid, url=f"https://news.example.com/{guid}",
-                title=guid, story_id=story.id, processing_state="clustered",
+                feed_id=feed.id,
+                guid=guid,
+                url=f"https://news.example.com/{guid}",
+                title=guid,
+                story_id=story.id,
+                processing_state="clustered",
             )
 
         s.add(art(f1, s1, "a1"))
@@ -451,8 +470,11 @@ async def test_stories_feed_filter_and_options(client: AsyncClient, db_session) 
         # feed 3 has an article but not in any story → not a filter option
         s.add(
             Article(
-                feed_id=f3.id, guid="a4", url="https://news.example.com/a4",
-                title="a4", processing_state="fetched",
+                feed_id=f3.id,
+                guid="a4",
+                url="https://news.example.com/a4",
+                title="a4",
+                processing_state="fetched",
             )
         )
         await s.commit()
@@ -513,8 +535,12 @@ async def test_stories_list_sort(client: AsyncClient, db_session) -> None:
 
         def art(story: Story, guid: str, pub: datetime | None) -> Article:
             return Article(
-                feed_id=feed.id, guid=guid, url=f"https://news.example.com/{guid}",
-                title=guid, story_id=story.id, processing_state="clustered",
+                feed_id=feed.id,
+                guid=guid,
+                url=f"https://news.example.com/{guid}",
+                title=guid,
+                story_id=story.id,
+                processing_state="clustered",
                 published_at=pub,
             )
 
@@ -576,8 +602,12 @@ async def test_merge_logs_override_pairs(client: AsyncClient, db_session, store)
         feed = await s.scalar(select(Feed))
         s.add(
             Article(
-                feed_id=feed.id, guid="a2", url="https://news.example.com/y",
-                title="Y", story_id=other.id, processing_state="clustered",
+                feed_id=feed.id,
+                guid="a2",
+                url="https://news.example.com/y",
+                title="Y",
+                story_id=other.id,
+                processing_state="clustered",
             )
         )
         await s.commit()
@@ -599,11 +629,9 @@ async def test_move_article_logs_different_label(client: AsyncClient, db_session
         s.add(target)
         await s.commit()
         target_id = target.id
-        article_id = (await s.scalar(select(Article.id)))  # the one from setup
+        article_id = await s.scalar(select(Article.id))  # the one from setup
 
-    r = await client.post(
-        f"/api/stories/articles/{article_id}/move", json={"story_id": target_id}
-    )
+    r = await client.post(f"/api/stories/articles/{article_id}/move", json={"story_id": target_id})
     assert r.status_code == 204
     async with db_session() as s:
         labels = {(p.story_id, p.label) for p in (await s.scalars(select(OverridePair))).all()}
@@ -623,8 +651,12 @@ async def _shared_article(factory: async_sessionmaker[AsyncSession], user_id: in
             await s.flush()
             s.add(UserFeed(user_id=user_id, feed_id=feed.id))
         article = Article(
-            feed_id=feed.id, guid=f"sh{n}", url=f"https://news.example.com/sh{n}", title="Shared",
-            summary="Shared summary.", processing_state="embedded",
+            feed_id=feed.id,
+            guid=f"sh{n}",
+            url=f"https://news.example.com/sh{n}",
+            title="Shared",
+            summary="Shared summary.",
+            processing_state="embedded",
         )
         s.add(article)
         await s.commit()

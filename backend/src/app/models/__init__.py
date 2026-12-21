@@ -34,16 +34,12 @@ class UTCDateTime(TypeDecorator[datetime]):
     impl = DateTime(timezone=True)
     cache_ok = True
 
-    def process_bind_param(
-        self, value: datetime | None, dialect: Dialect
-    ) -> datetime | None:
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
         if value is not None and value.tzinfo is not None:
             value = value.astimezone(UTC)
         return value
 
-    def process_result_value(
-        self, value: datetime | None, dialect: Dialect
-    ) -> datetime | None:
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
         if value is not None and value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
         return value
@@ -88,14 +84,10 @@ class Feed(Base):
     poll_interval_min: Mapped[int] = mapped_column(Integer, default=30)
     etag: Mapped[str | None] = mapped_column(String(512), nullable=True)
     last_modified: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    last_fetched_at: Mapped[datetime | None] = mapped_column(
-        UTCDateTime(), nullable=True
-    )
+    last_fetched_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
-    first_failure_at: Mapped[datetime | None] = mapped_column(
-        UTCDateTime(), nullable=True
-    )
+    first_failure_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     # Adaptive polling: consecutive polls that produced zero new articles (SPEC §9)
     empty_polls: Mapped[int] = mapped_column(Integer, default=0)
     # Optional per-feed credentials for the user's own subscriptions (SPEC §9)
@@ -219,10 +211,11 @@ class Article(Base):
     full_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     language: Mapped[str] = mapped_column(String(8), default="")
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Generated together with the summary in one LLM call (prompts.summarize_article);
+    # reused as the story title by cluster._create_story when no headline LLM call is needed.
+    headline: Mapped[str | None] = mapped_column(String(512), nullable=True)
     category: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    story_id: Mapped[int | None] = mapped_column(
-        ForeignKey("story.id"), nullable=True, index=True
-    )
+    story_id: Mapped[int | None] = mapped_column(ForeignKey("story.id"), nullable=True, index=True)
     # Human-written intro extracted from the source newsletter (mail feeds only).
     # The LLM summary still drives embeddings/clustering (invariant 2), but a NEW
     # story created from this article shows this text instead (SPEC §4).
@@ -591,7 +584,7 @@ class StorySetAside(Base):
 
 
 class TopicFeedback(Base):
-    """"This story is not about the topic" — labeled pairs (invariant 9). No FKs."""
+    """This story is not about the topic" — labeled pairs (invariant 9). No FKs."""
 
     __tablename__ = "topic_feedback"
 

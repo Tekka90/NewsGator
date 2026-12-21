@@ -129,6 +129,9 @@ erDiagram
         text   full_text     "fetched from source page (trafilatura)"
         string language      "ISO 639-1, detected"
         text   summary       "per-article, in SUMMARY_LANGUAGE"
+        string headline      "generated with the summary in the same LLM call (Alembic 0036);
+                            reused as the story title when a new story is created;
+                            NULL for articles summarized before the merge"
         text   newsletter_intro "mail feeds only: human-written intro from the email;
                                preferred over the LLM summary when a NEW story is
                                created from this article"
@@ -282,8 +285,8 @@ flowchart TD
     B --> B1[Fetch full text from source URL<br/>trafilatura; fallback to RSS content.<br/>Recovers og:image when the RSS entry had no media]
     B1 --> C[Detect language]
     C --> D{language == SUMMARY_LANGUAGE?}
-    D -- no --> E[LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE]
-    D -- yes --> F[LLM: summarize]
+    D -- no --> E[LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE (+ headline)]
+    D -- yes --> F[LLM: summarize (+ headline)]
     E --> G[Embed: title + summary<br/>in SUMMARY_LANGUAGE]
     F --> G
     G --> H[ANN search: nearest NON-FROZEN story<br/>centroids, cosine similarity]
@@ -294,7 +297,7 @@ flowchart TD
     L -- yes --> J
     L -- no --> M[Create new story]
     K -- no --> M
-    M --> N[LLM: generate story headline]
+    M --> N[Story title: stored article.headline<br/>(fallback: LLM headline call)]
     J --> N
     N --> O[Emit activity event<br/>→ §7 live status]
 ```
@@ -648,8 +651,13 @@ LLM", …) in near real time.
 - Config: `LLM_BASE_URL`, `LLM_MODEL`, `EMBED_MODEL`, `LLM_API_KEY` (dummy ok),
   `SUMMARY_LANGUAGE` (e.g. `en`, `fr`, `de`) — all LLM prompts are generated with the
   target language injected ("Summarize the following article in French…").
-- Calls needed: `chat.completions` (summarize, headline, novelty check, pairwise confirm,
-  category) and `embeddings`.
+- Calls needed: `chat.completions` (summarize + headline + category in one call, novelty
+  check, pairwise confirm) and `embeddings`. The per-article summarize call
+  (`prompts.summarize_article`) returns `summary`, `category`, `suggested_category` and
+  `headline` together; `article.headline` (Alembic `0036`) becomes the story title when a
+  new story is created, and a dedicated headline call (`prompts.story_headline`, usage kind
+  `headline`) runs only as a fallback for articles without a stored headline. The headline
+  is refreshed by the merge call when an attached article adds new facts (§5).
 - **Context budget**: `LLM_CONTEXT_TOKENS` (default 32768, setting `llm_context_tokens`, 2048–4 000 000)
   is the model's usable window. Article text is never truncated: when `(window − 2000 reserved
   output − fixed prompt tokens) × 3 chars` is exceeded, `services/condense.py` summarises
