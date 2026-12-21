@@ -12,7 +12,7 @@ import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -156,13 +156,21 @@ def text_matches(title: str, summary: str, query: str | None) -> bool:
 # --- icon / grapheme ----------------------------------------------------------------
 
 
+_VARIATION_SELECTORS = range(0xFE00, 0xFE0F + 1)
+_SKIN_TONE_MODIFIERS = range(0x1F3FB, 0x1F3FF + 1)
+_TAG_CHARS = range(0xE0020, 0xE007F + 1)
+_REGIONAL_INDICATORS = range(0x1F1E6, 0x1F1FF + 1)
+ICON_MAX_LEN = 32
+CATEGORY_ID_MAX_LEN = 128
+
+
 def _is_extend(ch: str) -> bool:
     cp = ord(ch)
     return (
         unicodedata.category(ch) in ("Mn", "Me")
-        or 0xFE00 <= cp <= 0xFE0F
-        or 0x1F3FB <= cp <= 0x1F3FF
-        or 0xE0020 <= cp <= 0xE007F
+        or cp in _VARIATION_SELECTORS
+        or cp in _SKIN_TONE_MODIFIERS
+        or cp in _TAG_CHARS
     )
 
 
@@ -175,7 +183,7 @@ def _grapheme_count(text: str) -> int:
         count += 1
         ch = text[i]
         i += 1
-        if 0x1F1E6 <= ord(ch) <= 0x1F1FF and i < n and 0x1F1E6 <= ord(text[i]) <= 0x1F1FF:
+        if ord(ch) in _REGIONAL_INDICATORS and i < n and ord(text[i]) in _REGIONAL_INDICATORS:
             i += 1  # flag = regional-indicator pair
         while i < n and _is_extend(text[i]):
             i += 1
@@ -191,7 +199,7 @@ def _grapheme_count(text: str) -> int:
 def is_valid_icon(icon: str) -> bool:
     if icon in ICON_CATALOG:
         return True
-    if not icon or len(icon) > 32 or any(c.isspace() for c in icon):
+    if not icon or len(icon) > ICON_MAX_LEN or any(c.isspace() for c in icon):
         return False
     first = icon[0]
     keycap = first in "0123456789#*" and icon.endswith("\u20e3")
@@ -213,6 +221,46 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _validate_criteria_list(
+    raw: Mapping[str, Any], key: str, is_valid: Callable[[Any], bool]
+) -> list[Any]:
+    value = raw.get(key) or []
+    if not isinstance(value, list):
+        raise _fail("invalid_payload", f"criteria.{key} must be a list")
+    if len(value) > MAX_LIST:
+        raise _fail("list_too_large", f"criteria.{key} holds at most {MAX_LIST} entries")
+    for item in value:
+        if not is_valid(item):
+            code = "invalid_enum" if key == "source_kinds" else "invalid_payload"
+            raise _fail(code, f"invalid entry in criteria.{key}")
+    return list(dict.fromkeys(value))
+
+
+def _validate_query(query: Any) -> str | None:
+    if query is None:
+        return None
+    if not isinstance(query, str):
+        raise _fail("invalid_payload", "criteria.query must be a string or null")
+    if len(query) > MAX_QUERY:
+        raise _fail("query_too_long", f"criteria.query holds at most {MAX_QUERY} characters")
+    return query.strip() or None
+
+
+def _validate_max_age(max_age: Any) -> Any:
+    if max_age is not None and (
+        not _is_int(max_age) or not MAX_AGE_RANGE[0] <= max_age <= MAX_AGE_RANGE[1]
+    ):
+        raise _fail("invalid_max_age", "criteria.max_age_days must be an integer 1-3650")
+    return max_age
+
+
+def _validate_criteria_flag(raw: Mapping[str, Any], key: str) -> bool:
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        raise _fail("invalid_payload", f"criteria.{key} must be a boolean")
+    return value
+
+
 def _validate_criteria(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise _fail("invalid_payload", "criteria must be an object")
@@ -226,46 +274,18 @@ def _validate_criteria(raw: Any) -> dict[str, Any]:
     out["status"] = status
     for key, is_valid in (
         ("feed_ids", _is_int),
-        ("category_ids", lambda v: isinstance(v, str) and 0 < len(v) <= 128),
+        ("category_ids", lambda v: isinstance(v, str) and 0 < len(v) <= CATEGORY_ID_MAX_LEN),
         ("source_kinds", lambda v: v in SOURCE_KINDS),
     ):
-        value = raw.get(key) or []
-        if not isinstance(value, list):
-            raise _fail("invalid_payload", f"criteria.{key} must be a list")
-        if len(value) > MAX_LIST:
-            raise _fail("list_too_large", f"criteria.{key} holds at most {MAX_LIST} entries")
-        for item in value:
-            if not is_valid(item):
-                code = "invalid_enum" if key == "source_kinds" else "invalid_payload"
-                raise _fail(code, f"invalid entry in criteria.{key}")
-        out[key] = list(dict.fromkeys(value))
-    query = raw.get("query")
-    if query is not None:
-        if not isinstance(query, str):
-            raise _fail("invalid_payload", "criteria.query must be a string or null")
-        if len(query) > MAX_QUERY:
-            raise _fail("query_too_long", f"criteria.query holds at most {MAX_QUERY} characters")
-        query = query.strip() or None
-    out["query"] = query
-    max_age = raw.get("max_age_days")
-    if max_age is not None:
-        if not _is_int(max_age) or not MAX_AGE_RANGE[0] <= max_age <= MAX_AGE_RANGE[1]:
-            raise _fail("invalid_max_age", "criteria.max_age_days must be an integer 1-3650")
-    out["max_age_days"] = max_age
-    followed_only = raw.get("followed_only", False)
-    if not isinstance(followed_only, bool):
-        raise _fail("invalid_payload", "criteria.followed_only must be a boolean")
-    out["followed_only"] = followed_only
-    hidden_only = raw.get("hidden_only", False)
-    if not isinstance(hidden_only, bool):
-        raise _fail("invalid_payload", "criteria.hidden_only must be a boolean")
-    out["hidden_only"] = hidden_only
+        out[key] = _validate_criteria_list(raw, key, is_valid)
+    out["query"] = _validate_query(raw.get("query"))
+    out["max_age_days"] = _validate_max_age(raw.get("max_age_days"))
+    out["followed_only"] = _validate_criteria_flag(raw, "followed_only")
+    out["hidden_only"] = _validate_criteria_flag(raw, "hidden_only")
     return out
 
 
-def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
-    if not isinstance(raw, Mapping):
-        raise _fail("invalid_payload", "each preset must be an object")
+def _validate_preset_identity(raw: Mapping[str, Any]) -> tuple[str, str]:
     unknown = set(raw) - _PRESET_FIELDS
     if unknown:
         raise _fail("invalid_payload", f"unknown preset field: {sorted(unknown)[0]}")
@@ -279,6 +299,10 @@ def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
         raise _fail("invalid_id", "id must be 1-64 characters of [A-Za-z0-9_-]")
     if (kind == "builtin") != (pid in BUILTIN_IDS):
         raise _fail("invalid_id", "builtin kind requires a builtin id (and only builtins use them)")
+    return pid, kind
+
+
+def _validate_label(raw: Mapping[str, Any], kind: str) -> str | None:
     label = raw.get("label")
     if label is not None and not isinstance(label, str):
         raise _fail("invalid_label", "label must be a string or null")
@@ -287,6 +311,10 @@ def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
         raise _fail("invalid_label", f"label holds at most {MAX_LABEL} characters")
     if kind == "custom" and not label:
         raise _fail("invalid_label", "custom presets need a label of 1-40 characters")
+    return label or None
+
+
+def _validate_preset_options(raw: Mapping[str, Any], index: int) -> tuple[str, int]:
     icon = raw["icon"]
     if not isinstance(icon, str) or not is_valid_icon(icon):
         raise _fail("invalid_icon", "icon must be a catalog key or a single emoji")
@@ -299,6 +327,10 @@ def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
     position = raw.get("position", index)
     if not _is_int(position):
         raise _fail("invalid_payload", "position must be an integer")
+    return icon, position
+
+
+def _validate_preset_criteria(raw: Mapping[str, Any], pid: str, kind: str) -> dict[str, Any]:
     raw_criteria = (
         dict(raw["criteria"]) if isinstance(raw["criteria"], Mapping) else raw["criteria"]
     )
@@ -307,10 +339,20 @@ def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
     criteria = _validate_criteria(raw_criteria)
     if kind == "builtin" and criteria != builtin_criteria(pid):
         raise _fail("builtin_criteria_locked", "built-in presets have fixed criteria")
+    return criteria
+
+
+def _validate_preset(raw: Any, index: int) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise _fail("invalid_payload", "each preset must be an object")
+    pid, kind = _validate_preset_identity(raw)
+    label = _validate_label(raw, kind)
+    icon, position = _validate_preset_options(raw, index)
+    criteria = _validate_preset_criteria(raw, pid, kind)
     return {
         "id": pid,
         "kind": kind,
-        "label": label or None,
+        "label": label,
         "icon": icon,
         "display": raw["display"],
         "enabled": raw["enabled"],
@@ -482,25 +524,19 @@ def _matches_source_kinds(
     )
 
 
-def story_matches(
-    story: EvalStory,
-    criteria: Mapping[str, Any],
-    feed_kinds: Mapping[int, str],
-    now: datetime,
+def _matches_status(story: EvalStory, status: str) -> bool:
+    if status == "unread":
+        return not story.is_read
+    if status == "updated":
+        return story.is_read and story.version > story.read_at_version
+    if status == "saved":
+        return story.saved_at is not None
+    return True
+
+
+def _matches_scope(
+    story: EvalStory, criteria: Mapping[str, Any], feed_kinds: Mapping[int, str]
 ) -> bool:
-    status = criteria.get("status", "any")
-    if status == "unread" and story.is_read:
-        return False
-    if status == "updated" and not (story.is_read and story.version > story.read_at_version):
-        return False
-    if status == "saved" and story.saved_at is None:
-        return False
-    if criteria.get("followed_only") and not story.followed:
-        return False
-    if criteria.get("hidden_only") and not story.ignored:
-        return False
-    if not criteria.get("hidden_only") and story.ignored:
-        return False
     feeds = set(story.article_feed_ids)
     feed_ids = criteria.get("feed_ids") or []
     if feed_ids and not feeds & set(feed_ids):
@@ -509,7 +545,22 @@ def story_matches(
     if categories and story.category not in categories:
         return False
     kinds = criteria.get("source_kinds") or []
-    if kinds and not _matches_source_kinds(story, kinds, feed_kinds):
+    return not kinds or _matches_source_kinds(story, kinds, feed_kinds)
+
+
+def story_matches(
+    story: EvalStory,
+    criteria: Mapping[str, Any],
+    feed_kinds: Mapping[int, str],
+    now: datetime,
+) -> bool:
+    if not _matches_status(story, criteria.get("status", "any")):
+        return False
+    if criteria.get("followed_only") and not story.followed:
+        return False
+    if bool(criteria.get("hidden_only")) != story.ignored:
+        return False
+    if not _matches_scope(story, criteria, feed_kinds):
         return False
     max_age = criteria.get("max_age_days")
     if max_age is not None and story.last_updated_at < now - timedelta(days=max_age):

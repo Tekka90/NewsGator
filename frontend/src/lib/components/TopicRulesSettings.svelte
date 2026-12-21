@@ -4,6 +4,7 @@
   import { t } from '#lib/i18n';
   import { removeRuleAsking } from '#lib/ruleRemoval';
   import type { TopicRule } from '#lib/types';
+  import { ISO_DATE_LENGTH } from '#lib/constants';
 
   let rules = $state<TopicRule[]>([]);
   let loaded = $state(false);
@@ -36,7 +37,7 @@
             {rule.until_fade
               ? $t('topics.duration_fade')
               : rule.expires_at
-                ? $t('topics.until', { date: rule.expires_at.slice(0, 10) })
+                ? $t('topics.until', { date: rule.expires_at.slice(0, ISO_DATE_LENGTH) })
                 : $t('topics.duration_forever')}
             · {$t('topics.matched', { count: rule.matched_stories })}
           </span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { api, faviconUrl, imageSrc } from '#lib/api';
@@ -9,13 +10,14 @@
   import StoryPicker from '#lib/components/StoryPicker.svelte';
   import type { SimilarStory, StoryDetail } from '#lib/types';
   import { t, fmt, tNow } from '#lib/i18n';
+  import { ICON_SIZE_SM, PERCENT } from '#lib/constants';
 
   let story = $state<StoryDetail | null>(null);
   let mergeSel = $state<SimilarStory | null>(null);
-  let moveSels = $state<Record<number, SimilarStory | null>>({});
+  const moveSels = $state<Record<number, SimilarStory | null>>({});
   let error = $state('');
   let reprocessing = $state<number | null>(null);
-  let reprocessMsg = $state<Record<number, string>>({});
+  const reprocessMsg = $state<Record<number, string>>({});
   let readeckEnabled = $state(false);
   let savingReadeck = $state(false);
   let readeckMsg = $state('');
@@ -134,7 +136,7 @@
 
 {#if story}
   <div class="row">
-    <a href="/">{$t('story.back')}</a>
+    <a href={resolve('/')}>{$t('story.back')}</a>
     <span class="spacer"></span>
     <button
       class="savebtn"
@@ -156,7 +158,7 @@
         aria-label={$t('story.saveToReadeck')}
         title={saved ? $t('story.readeckAlready') : $t('story.saveToReadeck')}
       >
-        {#if savingReadeck}{$t('story.saving')}{:else}<ReadeckIcon size={15} /> {$t('story.saveToReadeck')}{/if}
+        {#if savingReadeck}{$t('story.saving')}{:else}<ReadeckIcon size={ICON_SIZE_SM} /> {$t('story.saveToReadeck')}{/if}
       </button>
     {/if}
     <ShareButton storyId={id} />
@@ -178,12 +180,12 @@
     {#if story.radar}
       {@const r = story.radar}
       <div class="row radar-row">
-        <a class="chip radar" href={`/ai?topic=${r.topic.id}${r.group ? `&group=${r.group.id}` : ''}`}>
-          {r.topic.label}{#if r.topic.score != null} · {Math.round(r.topic.score * 100)}%{/if}
+        <a class="chip radar" href="{resolve('/ai')}?topic={r.topic.id}{r.group ? `&group=${r.group.id}` : ''}">
+          {r.topic.label}{#if r.topic.score !== null && r.topic.score !== undefined} · {Math.round(r.topic.score * PERCENT)}%{/if}
         </a>
         {#if r.group}
-          <a class="chip radar" href={`/ai?group=${r.group.id}`}>
-            {r.group.label}{#if r.group.score != null} · {Math.round(r.group.score * 100)}%{/if}
+          <a class="chip radar" href="{resolve('/ai')}?group={r.group.id}">
+            {r.group.label}{#if r.group.score !== null && r.group.score !== undefined} · {Math.round(r.group.score * PERCENT)}%{/if}
           </a>
         {/if}
       </div>
@@ -233,7 +235,7 @@
             <span class="badge partial" title={article.content_warning ?? ''}>{$t('story.partial')}</span>
           {/if}
         </div>
-        <a class="link" href={article.url} target="_blank" rel="noopener noreferrer">{article.title}</a>
+        <a class="link" href={article.url} rel="external noopener noreferrer" target="_blank">{article.title}</a>
         {#if article.summary}<p class="small">{article.summary}</p>{/if}
         {#if article.content_warning}<p class="warn small">⚠ {article.content_warning}</p>{/if}
         <div class="row small">

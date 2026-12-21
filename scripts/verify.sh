@@ -38,4 +38,7 @@ if [[ $BUILD -eq 1 ]]; then
   npm run --silent build
 fi
 
+step "quality gate (ratcheted baseline; tests already ran above)"
+python3 "$ROOT/scripts/quality.py" --fast
+
 printf '\n\033[1;32mAll checks passed.\033[0m\n'

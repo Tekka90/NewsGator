@@ -1,12 +1,18 @@
 <script lang="ts">
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { api, getToken } from '#lib/api';
   import { currentUser } from '#lib/stores';
   import { t, tNow, fmt, LOCALES, setLocale } from '#lib/i18n';
   import StoryViewsSettings from '#lib/components/StoryViewsSettings.svelte';
   import TopicRulesSettings from '#lib/components/TopicRulesSettings.svelte';
   import type { Category, CategorySuggestion, MailAccount, ManagedUser, ReaderAccount } from '#lib/types';
+  import { FEEDBACK_MS } from '#lib/constants';
+
+  const DEFAULT_IMAP_PORT = 993;
+  const DEFAULT_READER_ARTICLES = 200;
 
   let language = $state('');
   let uiLanguage = $state('');
@@ -52,7 +58,7 @@
   // The password is write-only — re-enter it only to change it.
   let mailAccounts = $state<MailAccount[]>([]);
   let mailHost = $state('');
-  let mailPort = $state(993);
+  let mailPort = $state(DEFAULT_IMAP_PORT);
   let mailUsername = $state('');
   let mailPassword = $state('');
   let mailFolder = $state('');
@@ -67,7 +73,7 @@
   // editPassword stays blank unless the user wants to REPLACE the stored one.
   let mailEditingId = $state<number | null>(null);
   let editHost = $state('');
-  let editPort = $state(993);
+  let editPort = $state(DEFAULT_IMAP_PORT);
   let editUsername = $state('');
   let editPassword = $state('');
   let editFolder = $state('');
@@ -91,7 +97,7 @@
   let editReaderUsername = $state('');
   let editReaderPassword = $state('');
   let readerSaving = $state(false);
-  let readerArticles = $state(200);
+  let readerArticles = $state(DEFAULT_READER_ARTICLES);
   let readerBackfill = $state<string>('');
   let editReaderBackfill = $state<string>('');
 
@@ -313,7 +319,7 @@
 
   const feedUrl = $derived.by(() => {
     if (typeof window === 'undefined' || !feedToken) return '';
-    const params = new URLSearchParams({ token: feedToken });
+    const params = new SvelteURLSearchParams({ token: feedToken });
     if (feedCategory) params.set('category', feedCategory);
     if (feedUnread) params.set('unread', '1');
     return `${window.location.origin}/api/feed.xml?${params}`;
@@ -332,7 +338,7 @@
       el.remove();
     }
     feedCopied = true;
-    setTimeout(() => (feedCopied = false), 2000);
+    setTimeout(() => (feedCopied = false), FEEDBACK_MS);
   }
 
   // Message keys: group title/hint = settings.g.<id>.title|hint, field label = settings.f.<key>.
@@ -451,7 +457,7 @@
     overridden = res.overridden;
     envLocked = res.env_locked;
     sysSaved = true;
-    setTimeout(() => (sysSaved = false), 2000);
+    setTimeout(() => (sysSaved = false), FEEDBACK_MS);
   }
 
   async function testLlm() {
@@ -476,7 +482,7 @@
   async function saveLanguage() {
     $currentUser = await api.patchMe({ summary_language: language });
     saved = true;
-    setTimeout(() => (saved = false), 2000);
+    setTimeout(() => (saved = false), FEEDBACK_MS);
   }
 
   async function saveUiLanguage() {
@@ -487,7 +493,7 @@
   async function logout() {
     await api.logout();
     $currentUser = null;
-    await goto('/login');
+    await goto(resolve('/login'));
   }
 
   async function addCategory(e: SubmitEvent) {
@@ -918,7 +924,7 @@
               <span class:ok={llmTest.chat && llmTest.embeddings} class:bad={!llmTest.chat || !llmTest.embeddings}>
                 {$t('settings.llmChat')}: {llmTest.chat ? '✓' : '✗'} · {$t('settings.llmEmbeddings')}: {llmTest.embeddings ? '✓' : '✗'}
                 {#if llmTest.api_key_hint}· {$t('settings.keyInUse', { hint: llmTest.api_key_hint })}{/if}
-                {#each llmTest.errors as err}<br /><small>{err}</small>{/each}
+                {#each llmTest.errors as err, i (i)}<br /><small>{err}</small>{/each}
               </span>
             {/if}
           </div>
@@ -934,7 +940,7 @@
                     ? $t('settings.reachableVersion', { version: qdrantTest.version.version })
                     : $t('settings.reachable')
                   : $t('settings.failed')}
-                {#each qdrantTest.errors as err}<br /><small>{err}</small>{/each}
+                {#each qdrantTest.errors as err, i (i)}<br /><small>{err}</small>{/each}
               </span>
             {/if}
           </div>
@@ -946,7 +952,7 @@
             {#if readeckTest}
               <span class:ok={readeckTest.ok} class:bad={!readeckTest.ok}>
                 {readeckTest.ok ? $t('settings.connectedAs', { user: readeckTest.user ?? '' }) : $t('settings.failed')}
-                {#each readeckTest.errors as err}<br /><small>{err}</small>{/each}
+                {#each readeckTest.errors as err, i (i)}<br /><small>{err}</small>{/each}
               </span>
             {/if}
           </div>

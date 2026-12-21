@@ -12,8 +12,10 @@ headers or persist cookies). Read-only — no LLM, no activity events.
 """
 
 import html as html_module
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from typing import Any
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -108,6 +110,41 @@ def render_rss(items: list[FeedItem], *, channel_title: str, self_url: str) -> s
     )
 
 
+def _empty_feed(request: Request) -> Response:
+    xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
+    return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+
+
+def _primary_links(
+    article_rows: Sequence[Any],
+) -> tuple[dict[int, str], dict[int, datetime]]:
+    """Primary link per story = earliest published article (else any article)."""
+    primary: dict[int, str] = {}
+    first_published: dict[int, datetime] = {}
+    for story_id, url, published in article_rows:
+        if story_id is None:
+            continue
+        primary.setdefault(story_id, url)
+        if published is not None:
+            prev = first_published.get(story_id)
+            if prev is None or published < prev:
+                first_published[story_id] = published
+                primary[story_id] = url
+    return primary, first_published
+
+
+def _localized(
+    story: Story, user_lang: str, translations: dict[int, tuple[str, str, int]]
+) -> tuple[str, str]:
+    """Title and summary, from the cached translation when it matches the current version."""
+    story_lang = story.language or settings.summary_language
+    if user_lang != story_lang:
+        t = translations.get(story.id)
+        if t is not None and t[2] == story.version:
+            return t[0], t[1]
+    return story.title, story.summary
+
+
 @router.get("/feed.xml")
 async def story_feed(
     request: Request,
@@ -125,8 +162,7 @@ async def story_feed(
         ).all()
     )
     if not user_feed_ids:
-        xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
-        return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+        return _empty_feed(request)
 
     user_story_ids = set(
         (
@@ -139,8 +175,7 @@ async def story_feed(
         ).all()
     )
     if not user_story_ids:
-        xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
-        return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+        return _empty_feed(request)
 
     stories = (
         await session.scalars(
@@ -170,17 +205,7 @@ async def story_feed(
             )
         )
     ).all()
-    primary: dict[int, str] = {}
-    first_published: dict[int, datetime] = {}
-    for story_id, url, published in article_rows:
-        if story_id is None:
-            continue
-        primary.setdefault(story_id, url)
-        if published is not None:
-            prev = first_published.get(story_id)
-            if prev is None or published < prev:
-                first_published[story_id] = published
-                primary[story_id] = url
+    primary, first_published = _primary_links(article_rows)
 
     # Date the current version was created — surfaced as atom:updated so a
     # version bump (real content change) marks the item updated without
@@ -209,13 +234,7 @@ async def story_feed(
             continue
         if category and story.category != category:
             continue
-        title = story.title
-        summary = story.summary
-        story_lang = story.language or settings.summary_language
-        if user_lang != story_lang:
-            t = translations.get(story.id)
-            if t is not None and t[2] == story.version:
-                title, summary = t[0], t[1]
+        title, summary = _localized(story, user_lang, translations)
         items.append(
             FeedItem(
                 story=story,

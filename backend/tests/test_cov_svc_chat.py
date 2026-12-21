@@ -256,4 +256,4 @@ async def test_persist_turn_never_raises() -> None:
         def add(self, obj: object) -> None:
             raise RuntimeError("db gone")
 
-    chat._persist_turn(Broken(), user_id=1, question="q", answer="a", stories=[], latency_ms=0)  # type: ignore[arg-type]
+    chat._persist_turn(Broken(), chat._Turn("q", "a", [], 0), user_id=1)  # type: ignore[arg-type]

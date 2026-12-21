@@ -15,6 +15,7 @@
    *  Always available — unlike Readeck there is nothing to configure. */
   import { api } from '#lib/api';
   import { t, fmt, tNow } from '#lib/i18n';
+  import { FEEDBACK_MS } from '#lib/constants';
 
   function langLabel(code: string, name: string, f: { languageName: (c: string) => string }) {
     try {
@@ -24,7 +25,7 @@
     }
   }
 
-  let {
+  const {
     storyId,
     iconOnly = false,
     buttonClass = ''
@@ -116,7 +117,7 @@
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    let ok = false;
+    let ok: boolean;
     try {
       ok = document.execCommand('copy');
     } catch {
@@ -138,7 +139,7 @@
         throw new Error(tNow('share.clipboardUnavailable'));
       }
       copied = true;
-      setTimeout(() => (copied = false), 2000);
+      setTimeout(() => (copied = false), FEEDBACK_MS);
     } catch (err) {
       error = err instanceof Error ? err.message : tNow('share.copyFailed');
     }

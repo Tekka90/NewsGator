@@ -6,6 +6,7 @@ create/patch, never returned.
 """
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -19,6 +20,8 @@ from app.core.config import settings
 from app.core.db import get_session
 from app.models import MailAccount, User
 from app.services import activity, llm_client, mailnews
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/mail-accounts", tags=["mail"], dependencies=[Depends(current_user)]
@@ -152,6 +155,7 @@ async def _process_in_background(account_id: int, uids: list[int]) -> None:
                 try:
                     messages = await mailnews.fetch_messages_by_uid(account, uids)
                 except Exception as exc:
+                    logger.warning("mail fetch by uid failed", exc_info=True)
                     account.last_checked_at = datetime.now(UTC)
                     account.last_error = f"{type(exc).__name__}: {exc}"[:1000]
                     await activity.emit(
@@ -170,6 +174,7 @@ async def _process_in_background(account_id: int, uids: list[int]) -> None:
                 try:
                     await mailnews.process_messages(session, account, messages)
                 except Exception as exc:
+                    logger.warning("mail message processing failed", exc_info=True)
                     await session.rollback()
                     await activity.emit(
                         session,
@@ -238,6 +243,7 @@ async def poll_account_now(
     try:
         uids = await mailnews.search_new_uids(account)
     except Exception as exc:
+        logger.warning("mail uid search failed", exc_info=True)
         mailnews.end_poll(account.id)
         account.last_checked_at = datetime.now(UTC)
         account.last_error = f"{type(exc).__name__}: {exc}"[:1000]

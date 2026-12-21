@@ -13,6 +13,7 @@
    *  after a pick clears the selection so the button can't act on a stale id. */
   import type { SimilarStory } from '#lib/types';
   import { t, tNow } from '#lib/i18n';
+  import { BASE36, PERCENT } from '#lib/constants';
 
   let {
     load,
@@ -50,7 +51,7 @@
   let rootEl: HTMLDivElement | undefined = $state();
 
   // unique per instance — several pickers coexist on the story detail page
-  const menuId = `story-picker-${Math.random().toString(36).slice(2)}`;
+  const menuId = `story-picker-${Math.random().toString(BASE36).slice(2)}`;
 
   const filtered = $derived(
     (candidates ?? []).filter((c) =>
@@ -157,7 +158,7 @@
           >
             <span class="name">{c.title}</span>
             {#if c.similarity !== null}
-              <span class="score">{Math.round(c.similarity * 100)}%</span>
+              <span class="score">{Math.round(c.similarity * PERCENT)}%</span>
             {/if}
           </button>
         {/each}

@@ -17,6 +17,7 @@ records without signature changes (tests monkeypatch those signatures).
 
 import itertools
 import json
+import logging
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +27,8 @@ from typing import Any
 
 from app.core.config import settings
 from app.services import activity
+
+logger = logging.getLogger(__name__)
 
 # Bounded in-memory ring (most recent calls first when read via recent()).
 _records: deque[dict[str, Any]] = deque(maxlen=100)
@@ -95,6 +98,7 @@ def begin_chat(model: str, system: str, user: str) -> dict[str, Any] | None:
         _broadcast(record)
         return record
     except Exception:
+        logger.debug("llm trace begin failed", exc_info=True)
         return None  # never break the pipeline for tracing
 
 
@@ -130,6 +134,7 @@ def begin_embed(model: str, texts: list[str]) -> dict[str, Any] | None:
         _broadcast(record)
         return record
     except Exception:
+        logger.debug("llm trace embed begin failed", exc_info=True)
         return None
 
 
@@ -157,7 +162,7 @@ def complete(
         )
         _broadcast(record)
     except Exception:
-        pass
+        logger.debug("llm trace complete failed", exc_info=True)
 
 
 def fail(
@@ -179,7 +184,7 @@ def fail(
         )
         _broadcast(record)
     except Exception:
-        pass
+        logger.debug("llm trace fail failed", exc_info=True)
 
 
 def recent(limit: int = 50) -> list[dict[str, Any]]:

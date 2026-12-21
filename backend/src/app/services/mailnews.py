@@ -28,6 +28,7 @@ network I/O (same writer-lock discipline as ingest.py).
 
 import asyncio
 import imaplib
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from email.utils import parseaddr, parsedate_to_datetime
+from typing import Any
 
 import anyio
 from sqlalchemy import select
@@ -49,6 +51,10 @@ from app.models import Article, Feed, MailAccount, UserFeed
 from app.services import activity, llm_budget, llm_client, llmtrace, prompts, usage, video_detect
 from app.services.fulltext import fetch_full_text_batch
 from app.services.ingest import _is_duplicate, canonicalize_url
+
+logger = logging.getLogger(__name__)
+
+PLATFORM_MIN_REPEATS = 3
 
 # --- code-first link extraction ----------------------------------------------
 
@@ -97,6 +103,7 @@ def extract_links(html_text: str) -> list[LinkCandidate]:
     try:
         doc = lxml_html.fromstring(html_text)
     except Exception:
+        logger.debug("newsletter HTML parse failed", exc_info=True)
         return []
     out: list[LinkCandidate] = []
     seen: set[str] = set()
@@ -159,7 +166,7 @@ def _drop_self_referential(msg: "NewsletterMessage") -> None:
     # repeatedly, or simply the dominant host when it clearly outnumbers the rest
     # (the platform's chrome links outnumber the curated news links).
     is_platform = top_host in platform_hosts or (
-        top_n >= 3 and top_n > len(msg.candidates) // 2
+        top_n >= PLATFORM_MIN_REPEATS and top_n > len(msg.candidates) // 2
     )
     if not is_platform:
         return
@@ -186,6 +193,16 @@ _PLACEHOLDER_RE = re.compile(r"\u00abL\d+\u00bb")
 _BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td"}
 
 
+def _leaf_block_texts(doc: Any) -> list[str]:
+    lines: list[str] = []
+    for el in doc.iter():
+        if el.tag in _BLOCK_TAGS and not any(c.tag in _BLOCK_TAGS for c in el):
+            t = " ".join(el.text_content().split())
+            if t:
+                lines.append(t)
+    return lines
+
+
 def render_with_placeholders(html_text: str) -> tuple[str, dict[str, str]]:
     """Render the newsletter HTML as text blocks with placeholder links.
 
@@ -199,6 +216,7 @@ def render_with_placeholders(html_text: str) -> tuple[str, dict[str, str]]:
     try:
         doc = lxml_html.fromstring(html_text)
     except Exception:
+        logger.debug("newsletter HTML parse failed", exc_info=True)
         return "", {}
     url_map: dict[str, str] = {}
 
@@ -221,13 +239,7 @@ def render_with_placeholders(html_text: str) -> tuple[str, dict[str, str]]:
             a.text = f"[{text}]({p})" if text else ""
         else:
             a.text = text
-    lines: list[str] = []
-    for el in doc.iter():
-        if el.tag in _BLOCK_TAGS and not any(c.tag in _BLOCK_TAGS for c in el):
-            t = " ".join(el.text_content().split())
-            if t:
-                lines.append(t)
-    return "\n\n".join(lines), url_map
+    return "\n\n".join(_leaf_block_texts(doc)), url_map
 
 
 async def _llm_clean_filter(
@@ -317,6 +329,7 @@ def parse_message(uid: int, raw: bytes) -> NewsletterMessage | None:
     try:
         msg = BytesParser(policy=email_policy).parsebytes(raw)
     except Exception:
+        logger.debug("newsletter message parse failed (uid=%s)", uid, exc_info=True)
         return None
     sender_name, sender_email = parseaddr(str(msg.get("From", "")))
     if not sender_email or "@" not in sender_email:
@@ -357,12 +370,13 @@ def _body_html(msg: EmailMessage) -> str:
             try:
                 return str(part.get_content())
             except Exception:
+                logger.debug("text/html part undecodable", exc_info=True)
                 continue
         if ctype == "text/plain" and not plain:
             try:
                 plain = str(part.get_content())
             except Exception:
-                pass
+                logger.debug("text/plain part undecodable", exc_info=True)
     if not plain:
         return ""
     # No HTML part: wrap plain text so the anchor parser sees the URLs
@@ -414,6 +428,13 @@ def _imap_login(imap: imaplib.IMAP4, username: str, password: str) -> None:
     imap.authenticate("PLAIN", lambda _challenge: initial)
 
 
+def _imap_logout(imap: imaplib.IMAP4) -> None:
+    try:
+        imap.logout()
+    except Exception:
+        logger.debug("IMAP logout failed", exc_info=True)
+
+
 def _uid_search_new(imap: imaplib.IMAP4, last_uid: int, limit: int) -> list[int]:
     """UIDs strictly above the watermark, ascending, capped."""
     typ, data = imap.uid("SEARCH", None, "ALL")  # type: ignore[arg-type]
@@ -432,10 +453,7 @@ def _search_new_uids(account: MailAccount) -> list[int]:
         imap.select(f'"{account.folder}"', readonly=True)
         return _uid_search_new(imap, account.last_uid, settings.mail_max_messages_per_poll)
     finally:
-        try:
-            imap.logout()
-        except Exception:
-            pass
+        _imap_logout(imap)
 
 
 def _fetch_raw_by_uid(account: MailAccount, uids: list[int]) -> list[tuple[int, bytes]]:
@@ -455,10 +473,7 @@ def _fetch_raw_by_uid(account: MailAccount, uids: list[int]) -> list[tuple[int, 
             out.append((uid, bytes(data[0][1])))
         return out
     finally:
-        try:
-            imap.logout()
-        except Exception:
-            pass
+        _imap_logout(imap)
 
 
 class ProbeResult(TypedDict):
@@ -472,6 +487,7 @@ async def test_account(account: MailAccount) -> ProbeResult:
     try:
         await anyio.to_thread.run_sync(_probe_account, account)
     except Exception as exc:
+        logger.exception("IMAP probe failed")
         return {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"], "folder": None}
     return {"ok": True, "errors": [], "folder": account.folder}
 
@@ -484,10 +500,7 @@ def _probe_account(account: MailAccount) -> None:
         if typ != "OK":
             raise RuntimeError(f"folder not found: {account.folder}")
     finally:
-        try:
-            imap.logout()
-        except Exception:
-            pass
+        _imap_logout(imap)
 
 
 # --- feed + article creation ---------------------------------------------------
@@ -798,6 +811,7 @@ async def process_messages(
                     new_articles += await _process_message(session, msg, user_id=account.user_id)
                     processed += 1
                 except Exception as exc:
+                    logger.exception("newsletter message processing failed (uid=%s)", mail.uid)
                     await session.rollback()
                     # rollback expired the ORM objects — re-attach the account
                     fresh = await session.get(MailAccount, account_id)
@@ -878,6 +892,7 @@ async def poll_account(session: AsyncSession, account: MailAccount) -> dict[str,
             try:
                 messages = await fetch_new_messages(account)
             except Exception as exc:
+                logger.exception("mail fetch failed for account %s", account.id)
                 account.last_checked_at = datetime.now(UTC)
                 account.last_error = f"{type(exc).__name__}: {exc}"[:1000]
                 await activity.emit(

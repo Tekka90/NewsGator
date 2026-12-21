@@ -1,5 +1,7 @@
 """Topic Radar API (SPEC §6): trending topics + per-user mute/follow rules."""
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -179,6 +181,178 @@ def _require_enabled() -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Topics are disabled")
 
 
+@dataclass
+class _TopicStats:
+    primary_stories: dict[int, set[int]]
+    recent: dict[int, int]
+    last_updated: dict[int, datetime]
+    unread: dict[int, int]
+    rules: dict[int, TopicRule]
+    covered_stories: dict[int, int]
+    covered_unread: dict[int, int]
+
+    def out(self, t: Topic) -> TopicOut:
+        rule = self.rules.get(t.id)
+        story_count = len(self.primary_stories.get(t.id, set()))
+        last = self.last_updated.get(t.id, t.last_story_at)
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        return TopicOut(
+            id=t.id,
+            label=t.label,
+            description=t.description,
+            story_count=story_count,
+            source_count=t.source_count,
+            unread_count=self.unread.get(t.id, 0),
+            covered_story_count=self.covered_stories.get(t.id, 0) if rule else None,
+            covered_unread_count=self.covered_unread.get(t.id, 0) if rule else None,
+            recent_count=self.recent.get(t.id, 0),
+            last_story_at=last.isoformat(),
+            group_id=t.group_id,
+            rule=TopicRuleBrief(id=rule.id, mode=rule.mode) if rule else None,
+        )
+
+
+async def _topic_window_metrics(
+    session: AsyncSession, topic_ids: list[int], window_cut: datetime, recent_cut: datetime
+) -> tuple[dict[int, set[int]], dict[int, int], dict[int, datetime]]:
+    primary_stories: dict[int, set[int]] = {}
+    recent: dict[int, int] = {}
+    last_updated: dict[int, datetime] = {}
+    if not topic_ids:
+        return primary_stories, recent, last_updated
+    metric_rows = (
+        await session.execute(
+            select(StoryTopic.topic_id, StoryTopic.story_id, Story.last_updated_at)
+            .join(Story, Story.id == StoryTopic.story_id)
+            .where(
+                StoryTopic.topic_id.in_(topic_ids),
+                Story.last_updated_at >= window_cut,
+            )
+        )
+    ).all()
+    recent_stories: dict[int, set[int]] = {}
+    for tid, sid, updated in metric_rows:
+        primary_stories.setdefault(tid, set()).add(sid)
+        ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
+        if ts >= recent_cut:
+            recent_stories.setdefault(tid, set()).add(sid)
+        if tid not in last_updated or ts > last_updated[tid]:
+            last_updated[tid] = ts
+    recent = {tid: len(stories) for tid, stories in recent_stories.items()}
+    return primary_stories, recent, last_updated
+
+
+async def _topic_unread_counts(
+    session: AsyncSession,
+    user: User,
+    visible: Any,
+    topic_ids: list[int],
+    window_cut: datetime,
+) -> dict[int, int]:
+    unread_rows = (
+        await session.execute(
+            select(
+                StoryTopic.topic_id,
+                StoryTopic.story_id,
+                func.coalesce(StoryState.is_read, False),
+                _ignored_sql(user.id),
+            )
+            .join(Story, Story.id == StoryTopic.story_id)
+            .outerjoin(
+                StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
+            )
+            .where(
+                StoryTopic.story_id.in_(visible),
+                StoryTopic.topic_id.in_(topic_ids),
+                Story.last_updated_at >= window_cut,
+            )
+        )
+    ).all()
+    unread_stories: dict[int, set[int]] = {}
+    for tid, sid, is_read, hidden in unread_rows:
+        if not hidden and not is_read:
+            unread_stories.setdefault(tid, set()).add(sid)
+    return {tid: len(stories) for tid, stories in unread_stories.items()}
+
+
+async def _rule_covered_counts(
+    session: AsyncSession, user: User, visible: Any, rules: dict[int, TopicRule]
+) -> tuple[dict[int, int], dict[int, int]]:
+    covered_stories: dict[int, int] = {}
+    covered_unread: dict[int, int] = {}
+    if not rules:
+        return covered_stories, covered_unread
+    covered_rows = (
+        await session.execute(
+            select(
+                StoryRuleMatch.rule_id,
+                func.coalesce(StoryState.is_read, False),
+                _ignored_sql(user.id),
+            )
+            .join(Story, Story.id == StoryRuleMatch.story_id)
+            .outerjoin(
+                StoryState,
+                and_(
+                    StoryState.story_id == Story.id,
+                    StoryState.user_id == user.id,
+                ),
+            )
+            .where(
+                StoryRuleMatch.rule_id.in_([r.id for r in rules.values()]),
+                StoryRuleMatch.story_id.in_(visible),
+            )
+        )
+    ).all()
+    topic_by_rule = {rule.id: topic_id for topic_id, rule in rules.items()}
+    for rule_id, is_read, hidden in covered_rows:
+        topic_id = topic_by_rule[rule_id]
+        covered_stories[topic_id] = covered_stories.get(topic_id, 0) + 1
+        if not is_read and not hidden:
+            covered_unread[topic_id] = covered_unread.get(topic_id, 0) + 1
+    return covered_stories, covered_unread
+
+
+def _constellation_radar(
+    topics: dict[int, Topic],
+    manual_stars: list[tuple[TopicOut, TopicRule]],
+    stats: _TopicStats,
+) -> list[TopicOut]:
+    vectors = {t.id: topics_svc.decode(t.centroid) for t in topics.values()}
+    for star, rule in manual_stars:
+        vectors[star.id] = topics_svc.decode(rule.centroid)
+    every = topics_svc.layout_positions(vectors)
+    positions = {k: v for k, v in every.items() if k > 0}
+    manual_positions = {k: v for k, v in every.items() if k < 0}
+    result = [stats.out(t) for t in topics.values()]
+    for item in result:
+        item.position = list(positions[item.id])
+    for star, _rule in manual_stars:
+        star.position = list(manual_positions.get(star.id, (0.0, 0.0, 0.0)))
+    return _sorted_radar([*result, *(star for star, _ in manual_stars)])
+
+
+def _trending_radar(
+    topics: dict[int, Topic],
+    manual_stars: list[tuple[TopicOut, TopicRule]],
+    stats: _TopicStats,
+) -> list[TopicOut]:
+    total_unread = sum(stats.unread.values()) or 1
+    trending = sorted(
+        (
+            t
+            for t in topics.values()
+            if t.id not in stats.rules
+            and stats.unread.get(t.id, 0) / total_unread >= settings.topic_min_user_share
+        ),
+        key=lambda t: _radar_sort_key(stats.out(t)),
+    )[: settings.topic_max_visible]
+    ruled = [t for t in topics.values() if t.id in stats.rules]
+    return _sorted_radar(
+        [*(stats.out(t) for t in [*trending, *ruled]), *(star for star, _ in manual_stars)]
+    )
+
+
 @router.get("/topics")
 async def list_topics(
     all: bool = False,
@@ -212,89 +386,15 @@ async def list_topics(
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
     window_cut = utcnow() - timedelta(days=settings.topic_window_days)
     topic_ids = list(topics)
-    primary_stories: dict[int, set[int]] = {}
-    recent: dict[int, int] = {}
-    last_updated: dict[int, datetime] = {}
-    if topic_ids:
-        metric_rows = (
-            await session.execute(
-                select(StoryTopic.topic_id, StoryTopic.story_id, Story.last_updated_at)
-                .join(Story, Story.id == StoryTopic.story_id)
-                .where(
-                    StoryTopic.topic_id.in_(topic_ids),
-                    Story.last_updated_at >= window_cut,
-                )
-            )
-        ).all()
-        recent_stories: dict[int, set[int]] = {}
-        for tid, sid, updated in metric_rows:
-            primary_stories.setdefault(tid, set()).add(sid)
-            ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
-            if ts >= recent_cut:
-                recent_stories.setdefault(tid, set()).add(sid)
-            if tid not in last_updated or ts > last_updated[tid]:
-                last_updated[tid] = ts
-        recent = {tid: len(stories) for tid, stories in recent_stories.items()}
-
-    unread_rows = (
-        await session.execute(
-            select(
-                StoryTopic.topic_id,
-                StoryTopic.story_id,
-                func.coalesce(StoryState.is_read, False),
-                _ignored_sql(user.id),
-            )
-            .join(Story, Story.id == StoryTopic.story_id)
-            .outerjoin(
-                StoryState, and_(StoryState.story_id == Story.id, StoryState.user_id == user.id)
-            )
-            .where(
-                StoryTopic.story_id.in_(visible),
-                StoryTopic.topic_id.in_(topic_ids),
-                Story.last_updated_at >= window_cut,
-            )
-        )
-    ).all()
-    unread_stories: dict[int, set[int]] = {}
-    for tid, sid, is_read, hidden in unread_rows:
-        if not hidden and not is_read:
-            unread_stories.setdefault(tid, set()).add(sid)
-    unread = {tid: len(stories) for tid, stories in unread_stories.items()}
-    total_unread = sum(unread.values()) or 1
+    primary_stories, recent, last_updated = await _topic_window_metrics(
+        session, topic_ids, window_cut, recent_cut
+    )
+    unread = await _topic_unread_counts(session, user, visible, topic_ids, window_cut)
     all_rules = (
         await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))
     ).all()
     rules = {r.source_topic_id: r for r in all_rules if r.source_topic_id is not None}
-    covered_stories: dict[int, int] = {}
-    covered_unread: dict[int, int] = {}
-    if rules:
-        covered_rows = (
-            await session.execute(
-                select(
-                    StoryRuleMatch.rule_id,
-                    func.coalesce(StoryState.is_read, False),
-                    _ignored_sql(user.id),
-                )
-                .join(Story, Story.id == StoryRuleMatch.story_id)
-                .outerjoin(
-                    StoryState,
-                    and_(
-                        StoryState.story_id == Story.id,
-                        StoryState.user_id == user.id,
-                    ),
-                )
-                .where(
-                    StoryRuleMatch.rule_id.in_([r.id for r in rules.values()]),
-                    StoryRuleMatch.story_id.in_(visible),
-                )
-            )
-        ).all()
-        topic_by_rule = {rule.id: topic_id for topic_id, rule in rules.items()}
-        for rule_id, is_read, hidden in covered_rows:
-            topic_id = topic_by_rule[rule_id]
-            covered_stories[topic_id] = covered_stories.get(topic_id, 0) + 1
-            if not is_read and not hidden:
-                covered_unread[topic_id] = covered_unread.get(topic_id, 0) + 1
+    covered_stories, covered_unread = await _rule_covered_counts(session, user, visible, rules)
     manual_stars = (
         []
         if all and group is not None and not manual_only
@@ -307,55 +407,12 @@ async def list_topics(
             window_cut,
         )
     )
-
-    def out(t: Topic) -> TopicOut:
-        rule = rules.get(t.id)
-        story_count = len(primary_stories.get(t.id, set()))
-        last = last_updated.get(t.id, t.last_story_at)
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=UTC)
-        return TopicOut(
-            id=t.id,
-            label=t.label,
-            description=t.description,
-            story_count=story_count,
-            source_count=t.source_count,
-            unread_count=unread.get(t.id, 0),
-            covered_story_count=covered_stories.get(t.id, 0) if rule else None,
-            covered_unread_count=covered_unread.get(t.id, 0) if rule else None,
-            recent_count=recent.get(t.id, 0),
-            last_story_at=last.isoformat(),
-            group_id=t.group_id,
-            rule=TopicRuleBrief(id=rule.id, mode=rule.mode) if rule else None,
-        )
-
-    if all:
-        vectors = {t.id: topics_svc.decode(t.centroid) for t in topics.values()}
-        for star, rule in manual_stars:
-            vectors[star.id] = topics_svc.decode(rule.centroid)
-        every = topics_svc.layout_positions(vectors)
-        positions = {k: v for k, v in every.items() if k > 0}
-        manual_positions = {k: v for k, v in every.items() if k < 0}
-        result = [out(t) for t in topics.values()]
-        for item in result:
-            item.position = list(positions[item.id])
-        for star, _rule in manual_stars:
-            star.position = list(manual_positions.get(star.id, (0.0, 0.0, 0.0)))
-        return _sorted_radar([*result, *(star for star, _ in manual_stars)])
-
-    trending = sorted(
-        (
-            t
-            for t in topics.values()
-            if t.id not in rules
-            and unread.get(t.id, 0) / total_unread >= settings.topic_min_user_share
-        ),
-        key=lambda t: _radar_sort_key(out(t)),
-    )[: settings.topic_max_visible]
-    ruled = [t for t in topics.values() if t.id in rules]
-    return _sorted_radar(
-        [*(out(t) for t in [*trending, *ruled]), *(star for star, _ in manual_stars)]
+    stats = _TopicStats(
+        primary_stories, recent, last_updated, unread, rules, covered_stories, covered_unread
     )
+    if all:
+        return _constellation_radar(topics, manual_stars, stats)
+    return _trending_radar(topics, manual_stars, stats)
 
 
 async def _manual_topics(
@@ -426,28 +483,12 @@ async def _manual_topics(
     return result
 
 
-@router.get("/topic-groups")
-async def list_topic_groups(
-    user: User = Depends(current_user),
-    session: AsyncSession = Depends(get_session),
-) -> list[TopicGroupOut]:
-    """Every topic group (galaxy) with the user's unread count, constellation position and
-    the user's rule on it. Typed (manual) topics belong to no group."""
-    _require_enabled()
-    groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
-    if not groups:
-        return []
-    topics = (
-        await session.scalars(select(Topic).where(Topic.status == "active"))
-    ).all()
-    unread: dict[int, int] = {}
-    recent: dict[int, int] = {}
-    last_story: dict[int, datetime] = {}
+async def _group_window_metrics(
+    session: AsyncSession, window_cut: datetime, recent_cut: datetime
+) -> tuple[dict[int, set[int]], dict[int, int], dict[int, datetime]]:
     group_stories: dict[int, set[int]] = {}
     recent_stories: dict[int, set[int]] = {}
-    recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
-    window_cut = utcnow() - timedelta(days=settings.topic_window_days)
-    feed_ids = await _user_feed_ids(session, user)
+    last_story: dict[int, datetime] = {}
     metric_rows = (
         await session.execute(
             select(Topic.group_id, StoryTopic.story_id, Story.last_updated_at)
@@ -461,7 +502,8 @@ async def list_topic_groups(
         )
     ).all()
     for gid, sid, updated in metric_rows:
-        assert gid is not None
+        if gid is None:
+            continue
         group_stories.setdefault(gid, set()).add(sid)
         ts = updated if updated.tzinfo else updated.replace(tzinfo=recent_cut.tzinfo)
         if ts >= recent_cut:
@@ -469,43 +511,43 @@ async def list_topic_groups(
         if gid not in last_story or ts > last_story[gid]:
             last_story[gid] = ts
     recent = {gid: len(stories) for gid, stories in recent_stories.items()}
-    if feed_ids:
-        visible = select(Article.story_id).where(
-            Article.feed_id.in_(feed_ids), Article.story_id.is_not(None)
+    return group_stories, recent, last_story
+
+
+async def _group_unread_counts(
+    session: AsyncSession, user: User, feed_ids: set[int], window_cut: datetime
+) -> dict[int, int]:
+    if not feed_ids:
+        return {}
+    visible = select(Article.story_id).where(
+        Article.feed_id.in_(feed_ids), Article.story_id.is_not(None)
+    )
+    rows = (
+        await session.execute(
+            select(Topic.group_id, StoryTopic.story_id, _ignored_sql(user.id))
+            .join(Topic, Topic.id == StoryTopic.topic_id)
+            .join(Story, Story.id == StoryTopic.story_id)
+            .outerjoin(
+                StoryState,
+                and_(StoryState.story_id == Story.id, StoryState.user_id == user.id),
+            )
+            .where(
+                StoryTopic.story_id.in_(visible),
+                Topic.status == "active",
+                Topic.group_id.is_not(None),
+                Story.last_updated_at >= window_cut,
+                func.coalesce(StoryState.is_read, False).is_(False),
+            )
         )
-        rows = (
-            await session.execute(
-                select(Topic.group_id, StoryTopic.story_id, _ignored_sql(user.id))
-                .join(Topic, Topic.id == StoryTopic.topic_id)
-                .join(Story, Story.id == StoryTopic.story_id)
-                .outerjoin(
-                    StoryState,
-                    and_(StoryState.story_id == Story.id, StoryState.user_id == user.id),
-                )
-                .where(
-                    StoryTopic.story_id.in_(visible),
-                    Topic.status == "active",
-                    Topic.group_id.is_not(None),
-                    Story.last_updated_at >= window_cut,
-                    func.coalesce(StoryState.is_read, False).is_(False),
-                )
-            )
-        ).all()
-        unread_stories: dict[int, set[int]] = {}
-        for gid, sid, hidden in rows:
-            if not hidden and gid is not None:
-                unread_stories.setdefault(gid, set()).add(sid)
-        unread = {gid: len(stories) for gid, stories in unread_stories.items()}
-    rules = {
-        r.source_group_id: r
-        for r in (
-            await session.scalars(
-                select(TopicRule).where(
-                    TopicRule.user_id == user.id, TopicRule.source_group_id.is_not(None)
-                )
-            )
-        ).all()
-    }
+    ).all()
+    unread_stories: dict[int, set[int]] = {}
+    for gid, sid, hidden in rows:
+        if not hidden and gid is not None:
+            unread_stories.setdefault(gid, set()).add(sid)
+    return {gid: len(stories) for gid, stories in unread_stories.items()}
+
+
+async def _member_rule_counts(session: AsyncSession, user: User) -> dict[int, dict[str, int]]:
     member_rules: dict[int, dict[str, int]] = {}
     for rule in (
         await session.scalars(
@@ -522,37 +564,82 @@ async def list_topic_groups(
         counts = member_rules.setdefault(group_id, {"follow": 0, "mute": 0})
         if rule.mode in counts:
             counts[rule.mode] += 1
+    return member_rules
+
+
+@dataclass
+class _GroupStats:
+    topics: Sequence[Topic]
+    group_stories: dict[int, set[int]]
+    recent: dict[int, int]
+    last_story: dict[int, datetime]
+    unread: dict[int, int]
+    member_rules: dict[int, dict[str, int]]
+
+    def out(
+        self, g: TopicGroup, group_rule: TopicRule | None, position: Sequence[float]
+    ) -> TopicGroupOut:
+        return TopicGroupOut(
+            id=g.id,
+            label=g.label,
+            description=g.description,
+            topic_count=sum(1 for t in self.topics if t.group_id == g.id),
+            story_count=len(self.group_stories.get(g.id, set())),
+            unread_count=self.unread.get(g.id, 0),
+            recent_count=self.recent.get(g.id, 0),
+            last_story_at=self.last_story[g.id].isoformat() if g.id in self.last_story else None,
+            hue=(g.id * 137) % 360,
+            position=list(position),
+            rule=GroupRuleBrief(
+                id=group_rule.id,
+                mode=group_rule.mode,
+                until_fade=group_rule.until_fade,
+                expires_at=group_rule.expires_at.isoformat() if group_rule.expires_at else None,
+            )
+            if group_rule
+            else None,
+            followed_topic_count=self.member_rules.get(g.id, {}).get("follow", 0),
+            muted_topic_count=self.member_rules.get(g.id, {}).get("mute", 0),
+        )
+
+
+@router.get("/topic-groups")
+async def list_topic_groups(
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[TopicGroupOut]:
+    """Every topic group (galaxy) with the user's unread count, constellation position and
+    the user's rule on it. Typed (manual) topics belong to no group."""
+    _require_enabled()
+    groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
+    if not groups:
+        return []
+    topics = (
+        await session.scalars(select(Topic).where(Topic.status == "active"))
+    ).all()
+    recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
+    window_cut = utcnow() - timedelta(days=settings.topic_window_days)
+    feed_ids = await _user_feed_ids(session, user)
+    group_stories, recent, last_story = await _group_window_metrics(
+        session, window_cut, recent_cut
+    )
+    unread = await _group_unread_counts(session, user, feed_ids, window_cut)
+    rules = {
+        r.source_group_id: r
+        for r in (
+            await session.scalars(
+                select(TopicRule).where(
+                    TopicRule.user_id == user.id, TopicRule.source_group_id.is_not(None)
+                )
+            )
+        ).all()
+    }
+    member_rules = await _member_rule_counts(session, user)
     positions = topics_svc.layout_positions(
         {g.id: topics_svc.decode(g.centroid) for g in groups}
     )
-    out: list[TopicGroupOut] = []
-    for g in groups:
-        group_rule = rules.get(g.id)
-        out.append(
-            TopicGroupOut(
-                id=g.id,
-                label=g.label,
-                description=g.description,
-                topic_count=sum(1 for t in topics if t.group_id == g.id),
-                story_count=len(group_stories.get(g.id, set())),
-                unread_count=unread.get(g.id, 0),
-                recent_count=recent.get(g.id, 0),
-                last_story_at=last_story[g.id].isoformat() if g.id in last_story else None,
-                hue=(g.id * 137) % 360,
-                position=list(positions[g.id]),
-                rule=GroupRuleBrief(
-                    id=group_rule.id,
-                    mode=group_rule.mode,
-                    until_fade=group_rule.until_fade,
-                    expires_at=group_rule.expires_at.isoformat() if group_rule.expires_at else None,
-                )
-                if group_rule
-                else None,
-                followed_topic_count=member_rules.get(g.id, {}).get("follow", 0),
-                muted_topic_count=member_rules.get(g.id, {}).get("mute", 0),
-            )
-        )
-    return _sorted_groups(out)
+    stats = _GroupStats(topics, group_stories, recent, last_story, unread, member_rules)
+    return _sorted_groups([stats.out(g, rules.get(g.id), positions[g.id]) for g in groups])
 
 
 @router.get("/topic-groups/{group_id}/preview")

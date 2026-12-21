@@ -11,6 +11,7 @@ Rows are appended to the caller's session and committed with the caller's
 existing commit (every call site commits right after), so no extra round trip.
 """
 
+import logging
 from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,8 @@ from app.services import llm_client
 
 if TYPE_CHECKING:
     from app.models import Article
+
+logger = logging.getLogger(__name__)
 
 # Rough chars-per-token heuristic for servers that omit `usage` (user decision:
 # estimate with a visible warning rather than store nulls).
@@ -50,13 +53,12 @@ def record(
     try:
         u = llm_client.last_usage.get()
         estimated = u is None or u.get("total_tokens") is None
-        if estimated:
+        if u is None or estimated:
             prompt = _est_tokens(prompt_chars)
             completion = _est_tokens(completion_chars)
             total = (prompt or 0) + (completion or 0) or None
             cached = reasoning = None
         else:
-            assert u is not None
             prompt = u.get("prompt_tokens")
             completion = u.get("completion_tokens")
             total = u.get("total_tokens")
@@ -80,4 +82,4 @@ def record(
             )
         )
     except Exception:  # metrics must never break the pipeline
-        pass
+        logger.debug("usage metrics recording failed", exc_info=True)

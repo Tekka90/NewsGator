@@ -1,0 +1,13 @@
+{
+  "backend tests + coverage gate": 0,
+  "eslint (frontend)": 4,
+  "frontend tests + coverage gate": 0,
+  "gitleaks (secrets)": 0,
+  "jscpd (duplicate blocks)": 14,
+  "mypy --strict": 0,
+  "ruff (lint, complexity, magic values, security)": 15,
+  "semgrep (hardcoded URLs/models/languages/creds)": 27,
+  "suppression comments": 61,
+  "svelte-check": 0,
+  "vulture (dead code)": 5
+}

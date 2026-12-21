@@ -31,6 +31,7 @@ dependencies = [
     "anyio>=4.4",
     "greenlet>=3.0",
     "aiosqlite>=0.20",
+    "defusedxml>=0.7",  # OPML / caption XML from untrusted sources
 ]
 
 [project.optional-dependencies]
@@ -55,8 +56,22 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+select = [
+    "E", "F", "I", "UP", "B", "ASYNC", "RUF",
+    # quality gate (scripts/quality.sh): complexity, magic values, security, smells
+    "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004", "PLW0603",
+    "S", "SIM", "PERF", "T20", "ERA", "BLE",
+]
 ignore = ["B008"]  # FastAPI Depends() in argument defaults is idiomatic
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+# tests legitimately assert, use literals and fixtures with many parameters
+"tests/**" = ["S", "PLR2004", "PLR0913", "PLR0915", "T20", "BLE"]
+# CLI scripts print to the terminal by design
+"src/app/scripts/**" = ["T20"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -72,7 +87,9 @@ pythonpath = ["."]
 [tool.coverage.run]
 source = ["src/app"]
 branch = false
+# async SQLAlchemy runs on greenlets; without this, lines after the first DB await go untraced
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
-# CI gate (measured 87% when set); raise it as coverage grows, never lower it
-fail_under = 85
+# CI gate (measured 96% with greenlet tracing); raise it as coverage grows, never lower it
+fail_under = 95

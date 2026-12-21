@@ -1,4 +1,3 @@
-// @ts-nocheck — runs under node:test (no @types/node in this project)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,7 +16,7 @@ import {
   HUE_MIN
 } from './constellation.ts';
 
-const radar = (id, values = {}) => ({
+const radar = (id: number, values: Record<string, unknown> = {}) => ({
   id,
   label: `Topic ${id}`,
   story_count: 1,
@@ -39,6 +38,11 @@ test('hue follows azimuth and stays in the green→violet range', () => {
 test('hsl conversion', () => {
   assert.deepEqual(hslToRgb(0, 1, 0.5).map(Math.round), [255, 0, 0]);
   assert.deepEqual(hslToRgb(120, 1, 0.5).map(Math.round), [0, 255, 0]);
+  assert.deepEqual(hslToRgb(240, 1, 0.5).map(Math.round), [0, 0, 255]);
+  assert.deepEqual(hslToRgb(60, 1, 0.5).map(Math.round), [255, 255, 0]);
+  assert.deepEqual(hslToRgb(180, 1, 0.5).map(Math.round), [0, 255, 255]);
+  assert.deepEqual(hslToRgb(300, 1, 0.5).map(Math.round), [255, 0, 255]);
+  assert.deepEqual(hslToRgb(-60, 1, 0.5).map(Math.round), [255, 0, 255]);
 });
 
 test('topNFlags keeps the biggest scores, ties by order', () => {
@@ -48,7 +52,7 @@ test('topNFlags keeps the biggest scores, ties by order', () => {
 });
 
 test('declutter drops overlapping smaller labels, forced always shown', () => {
-  const box = (id, score, x, force = false) => ({ id, score, x, y: 0, w: 50, h: 10, force });
+  const box = (id: number, score: number, x: number, force = false) => ({ id, score, x, y: 0, w: 50, h: 10, force });
   const shown = declutterLabels([box(1, 0.2, 0), box(2, 0.9, 30), box(3, 0.5, 200)]);
   assert.deepEqual([...shown].sort(), [2, 3]);
   const forced = declutterLabels([box(1, 0.2, 0, true), box(2, 0.9, 30)]);
@@ -57,7 +61,7 @@ test('declutter drops overlapping smaller labels, forced always shown', () => {
 });
 
 test('facingAngles centres the point on the view axis', () => {
-  const pos = [0.6, 0.4, -0.5];
+  const pos: [number, number, number] = [0.6, 0.4, -0.5];
   const { yaw, pitch } = facingAngles(pos, 10);
   const [x, y, z] = pos;
   const x1 = x * Math.cos(yaw) + z * Math.sin(yaw);
@@ -70,7 +74,8 @@ test('facingAngles centres the point on the view axis', () => {
 test('group colours and in-group tint stay near the group hue', () => {
   assert.equal(groupCss(137), 'hsl(137, 65%, 55%)');
   assert.equal(groupCss(-10), 'hsl(350, 65%, 55%)');
-  for (const pos of [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]]) {
+  const positions: [number, number, number][] = [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]];
+  for (const pos of positions) {
     const h = tintHue(200, pos);
     assert.ok(Math.abs(h - 200) <= 18 + 1e-9, String(h));
   }

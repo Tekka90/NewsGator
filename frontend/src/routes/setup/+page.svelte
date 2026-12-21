@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { api } from '#lib/api';
   import { currentUser } from '#lib/stores';
   import { t, tNow, setLocale } from '#lib/i18n';
@@ -15,7 +16,7 @@
       const user = await api.setup(username, password);
       $currentUser = user;
       await setLocale(user.ui_language);
-      await goto('/');
+      await goto(resolve('/'));
     } catch (err) {
       error = err instanceof Error ? err.message : tNow('auth.setupFailed');
     }

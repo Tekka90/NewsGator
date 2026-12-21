@@ -7,6 +7,7 @@ Inoreader, FreshRSS, Miniflux, The Old Reader, BazQux, etc.
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -15,6 +16,7 @@ import httpx
 from app.services.ingest import canonicalize_url, inline_image_from_html
 
 USER_AGENT = "NewsGator/0.1 (+self-hosted feed reader)"
+AUTH_PREVIEW_CHARS = 8
 
 
 class GReaderError(Exception):
@@ -83,6 +85,113 @@ async def _http_request(
         return resp.status_code, resp.content, dict(resp.headers)
 
 
+def _first_href(raw: dict[str, Any], key: str) -> str:
+    for entry in raw.get(key, []):
+        if isinstance(entry, dict) and entry.get("href"):
+            return str(entry["href"])
+    return ""
+
+
+def _epoch_to_datetime(value: Any, divisor: float = 1.0) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(float(value) / divisor, tz=UTC)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _stream_item_dates(raw: dict[str, Any]) -> tuple[datetime | None, datetime | None]:
+    """(published_at, crawled_at); published falls back to the crawl time."""
+    published_at: datetime | None = None
+    raw_pub = raw.get("published")
+    if raw_pub is not None:
+        published_at = _epoch_to_datetime(raw_pub)
+    crawled_at: datetime | None = None
+    if raw.get("crawlTimeMsec"):
+        crawled_at = _epoch_to_datetime(raw["crawlTimeMsec"], 1000.0)
+    if published_at is None:
+        published_at = crawled_at
+    return published_at, crawled_at
+
+
+def _stream_item_content(raw: dict[str, Any]) -> str:
+    for key in ("content", "summary"):
+        block = raw.get(key)
+        if isinstance(block, dict) and block.get("content"):
+            return str(block["content"])
+    return ""
+
+
+def _stream_item_image(raw: dict[str, Any], content_val: str, publisher_url: str) -> str | None:
+    """Lead image: an image enclosure, else the first real <img> in the body."""
+    enclosures = raw.get("enclosure")
+    for enc in enclosures if isinstance(enclosures, list) else []:
+        if (
+            isinstance(enc, dict)
+            and enc.get("href")
+            and str(enc.get("type", "")).startswith("image/")
+        ):
+            return str(enc["href"])
+    return inline_image_from_html(content_val, publisher_url)
+
+
+def _parse_stream_item(raw: dict[str, Any]) -> GReaderItem | None:
+    item_id = str(raw.get("id", ""))
+    if not item_id:
+        return None
+
+    # Link handling: prioritize canonical href, then alternate href
+    link = _first_href(raw, "canonical") or _first_href(raw, "alternate") or item_id
+    # Canonicalize publisher URL to strip tracking params
+    publisher_url = canonicalize_url(link)
+    published_at, crawled_at = _stream_item_dates(raw)
+
+    # Origin title (sub-feed display name, e.g. "Ars Technica")
+    origin = raw.get("origin", {})
+    origin_title = origin.get("title") if isinstance(origin, dict) else None
+
+    # Read status (exact state tag; avoid prefix-matching 'reading-list')
+    is_read = any(
+        cat.endswith("/state/com.google/read")
+        for cat in raw.get("categories", [])
+        if isinstance(cat, str)
+    )
+    content_val = _stream_item_content(raw)
+    return GReaderItem(
+        id=item_id,
+        title=str(raw.get("title", "")),
+        url=publisher_url,
+        raw_content=html_to_text(content_val),
+        published_at=published_at,
+        origin_feed_title=origin_title,
+        is_read=is_read,
+        crawled_at=crawled_at,
+        image_url=_stream_item_image(raw, content_val, publisher_url),
+    )
+
+
+def _stream_params(
+    continuation: str | None,
+    limit: int,
+    exclude_read: bool,
+    oldest_ts: int | None,
+    oldest_first: bool,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "output": "json",
+        "n": str(limit),
+    }
+    if continuation:
+        params["c"] = continuation
+    if exclude_read:
+        params["xt"] = "user/-/state/com.google/read"
+    if oldest_first:
+        params["r"] = "o"
+    if oldest_ts is not None:
+        # "ot": only items the service ingested at or after this epoch second
+        params["ot"] = str(oldest_ts)
+    return params
+
+
 class GReaderClient:
     """Async client communicating via the Google Reader API standard."""
 
@@ -136,7 +245,7 @@ class GReaderClient:
             "service": "reader",
         }
         status_code, content, _ = await _http_request("POST", login_url, data=data)
-        if status_code == 404:
+        if status_code == HTTPStatus.NOT_FOUND:
             # Fall back to root origin /accounts/ClientLogin if base_url had subpath
             parsed = urlparse(self.base_url)
             root_login = f"{parsed.scheme}://{parsed.netloc}/accounts/ClientLogin"
@@ -144,7 +253,7 @@ class GReaderClient:
 
         if status_code in (401, 403):
             raise GReaderAuthError("Invalid credentials")
-        if status_code >= 400:
+        if status_code >= HTTPStatus.BAD_REQUEST:
             raise GReaderError(
                 "ClientLogin failed with HTTP "
                 f"{status_code}: {content.decode(errors='replace')}"
@@ -165,19 +274,18 @@ class GReaderClient:
         status_code, content, _ = await _http_request(
             "GET", token_url, headers=self._auth_headers()
         )
-        if status_code in (401, 403):
+        if status_code in (401, 403) and self.username and self.password:
             # Attempt re-authentication once; drop the rejected token so
             # authenticate() performs a real login instead of re-probing it
             # (which would call back into get_token and recurse forever).
-            if self.username and self.password:
-                self.auth_token = None
-                await self.authenticate()
-                status_code, content, _ = await _http_request(
-                    "GET", token_url, headers=self._auth_headers()
-                )
+            self.auth_token = None
+            await self.authenticate()
+            status_code, content, _ = await _http_request(
+                "GET", token_url, headers=self._auth_headers()
+            )
         if status_code in (401, 403):
             raise GReaderAuthError("Unauthorized token request")
-        if status_code >= 400:
+        if status_code >= HTTPStatus.BAD_REQUEST:
             raise GReaderError(f"Token request failed with HTTP {status_code}")
 
         token = content.decode("utf-8", errors="replace").strip()
@@ -199,32 +307,19 @@ class GReaderClient:
         stream_url = self._resolve_url(
             "reader/api/0/stream/contents/user/-/state/com.google/reading-list"
         )
-        params: dict[str, Any] = {
-            "output": "json",
-            "n": str(limit),
-        }
-        if continuation:
-            params["c"] = continuation
-        if exclude_read:
-            params["xt"] = "user/-/state/com.google/read"
-        if oldest_first:
-            params["r"] = "o"
-        if oldest_ts is not None:
-            # "ot": only items the service ingested at or after this epoch second
-            params["ot"] = str(oldest_ts)
+        params = _stream_params(continuation, limit, exclude_read, oldest_ts, oldest_first)
 
         status_code, content, _ = await _http_request(
             "GET", stream_url, headers=self._auth_headers(), params=params
         )
-        if status_code in (401, 403):
-            if self.username and self.password:
-                await self.authenticate()
-                status_code, content, _ = await _http_request(
-                    "GET", stream_url, headers=self._auth_headers(), params=params
-                )
+        if status_code in (401, 403) and self.username and self.password:
+            await self.authenticate()
+            status_code, content, _ = await _http_request(
+                "GET", stream_url, headers=self._auth_headers(), params=params
+            )
         if status_code in (401, 403):
             raise GReaderAuthError("Unauthorized reading list fetch")
-        if status_code >= 400:
+        if status_code >= HTTPStatus.BAD_REQUEST:
             raise GReaderError(f"Fetch stream failed with HTTP {status_code}")
 
         import json
@@ -233,100 +328,10 @@ class GReaderClient:
         new_continuation = data.get("continuation")
         raw_items = data.get("items", [])
         items: list[GReaderItem] = []
-
         for raw in raw_items:
-            item_id = str(raw.get("id", ""))
-            if not item_id:
-                continue
-
-            # Link handling: prioritize canonical href, then alternate href
-            link = ""
-            for c in raw.get("canonical", []):
-                if isinstance(c, dict) and c.get("href"):
-                    link = str(c["href"])
-                    break
-            if not link:
-                for a in raw.get("alternate", []):
-                    if isinstance(a, dict) and a.get("href"):
-                        link = str(a["href"])
-                        break
-            if not link:
-                link = item_id
-
-            # Canonicalize publisher URL to strip tracking params
-            publisher_url = canonicalize_url(link)
-
-            # Date handling
-            published_at: datetime | None = None
-            raw_pub = raw.get("published")
-            if raw_pub is not None:
-                try:
-                    published_at = datetime.fromtimestamp(float(raw_pub), tz=UTC)
-                except (ValueError, TypeError, OverflowError):
-                    pass
-            if published_at is None and raw.get("crawlTimeMsec"):
-                try:
-                    published_at = datetime.fromtimestamp(
-                        float(raw["crawlTimeMsec"]) / 1000.0, tz=UTC
-                    )
-                except (ValueError, TypeError, OverflowError):
-                    pass
-
-            crawled_at: datetime | None = None
-            if raw.get("crawlTimeMsec"):
-                try:
-                    crawl_s = float(raw["crawlTimeMsec"]) / 1000.0
-                    crawled_at = datetime.fromtimestamp(crawl_s, tz=UTC)
-                except (ValueError, TypeError, OverflowError):
-                    pass
-
-            # Origin title (sub-feed display name, e.g. "Ars Technica")
-            origin = raw.get("origin", {})
-            origin_title = origin.get("title") if isinstance(origin, dict) else None
-
-            # Read status (exact state tag; avoid prefix-matching 'reading-list')
-            categories = raw.get("categories", [])
-            is_read = any(
-                cat.endswith("/state/com.google/read")
-                for cat in categories
-                if isinstance(cat, str)
-            )
-
-            # Content
-            content_val = ""
-            if isinstance(raw.get("content"), dict) and raw["content"].get("content"):
-                content_val = str(raw["content"]["content"])
-            elif isinstance(raw.get("summary"), dict) and raw["summary"].get("content"):
-                content_val = str(raw["summary"]["content"])
-
-            # Lead image: an image enclosure, else the first real <img> in the body
-            image_url: str | None = None
-            enclosures = raw.get("enclosure")
-            for enc in enclosures if isinstance(enclosures, list) else []:
-                if (
-                    isinstance(enc, dict)
-                    and enc.get("href")
-                    and str(enc.get("type", "")).startswith("image/")
-                ):
-                    image_url = str(enc["href"])
-                    break
-            if image_url is None:
-                image_url = inline_image_from_html(content_val, publisher_url)
-
-            items.append(
-                GReaderItem(
-                    id=item_id,
-                    title=str(raw.get("title", "")),
-                    url=publisher_url,
-                    raw_content=html_to_text(content_val),
-                    published_at=published_at,
-                    origin_feed_title=origin_title,
-                    is_read=is_read,
-                    crawled_at=crawled_at,
-                    image_url=image_url,
-                )
-            )
-
+            item = _parse_stream_item(raw)
+            if item is not None:
+                items.append(item)
         return items, new_continuation
 
     async def get_unread_item_ids(self) -> set[str]:
@@ -343,15 +348,14 @@ class GReaderClient:
         status_code, content, _ = await _http_request(
             "GET", ids_url, headers=self._auth_headers(), params=params
         )
-        if status_code in (401, 403):
-            if self.username and self.password:
-                await self.authenticate()
-                status_code, content, _ = await _http_request(
-                    "GET", ids_url, headers=self._auth_headers(), params=params
-                )
+        if status_code in (401, 403) and self.username and self.password:
+            await self.authenticate()
+            status_code, content, _ = await _http_request(
+                "GET", ids_url, headers=self._auth_headers(), params=params
+            )
         if status_code in (401, 403):
             raise GReaderAuthError("Unauthorized item IDs request")
-        if status_code >= 400:
+        if status_code >= HTTPStatus.BAD_REQUEST:
             raise GReaderError(f"Get item IDs failed with HTTP {status_code}")
 
         import json
@@ -378,8 +382,7 @@ class GReaderClient:
                 data.append(("a", tag))
             else:
                 data.append(("r", tag))
-            for item_id in batch:
-                data.append(("i", item_id))
+            data.extend(("i", item_id) for item_id in batch)
 
             status_code, content, _ = await _http_request(
                 "POST", edit_url, headers=self._auth_headers(), data=data
@@ -391,7 +394,7 @@ class GReaderClient:
                 status_code, content, _ = await _http_request(
                     "POST", edit_url, headers=self._auth_headers(), data=data
                 )
-            if status_code >= 400:
+            if status_code >= HTTPStatus.BAD_REQUEST:
                 raise GReaderError(
                     "edit-tag failed with HTTP "
                     f"{status_code}: {content.decode('utf-8', errors='replace')}"
@@ -405,5 +408,9 @@ class GReaderClient:
         return {
             "ok": True,
             "items_accessible": len(items),
-            "auth_token_preview": auth_token[:8] + "…" if len(auth_token) > 8 else auth_token,
+            "auth_token_preview": (
+                auth_token[:AUTH_PREVIEW_CHARS] + "…"
+                if len(auth_token) > AUTH_PREVIEW_CHARS
+                else auth_token
+            ),
         }

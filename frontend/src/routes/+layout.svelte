@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { api, streamUrl } from '#lib/api';
   import { currentUser, llmPaused } from '#lib/stores';
@@ -8,13 +9,13 @@
   import RuleRemovalPrompt from '#lib/components/RuleRemovalPrompt.svelte';
   import '#lib/theme.css';
 
-  let { children } = $props();
+  const { children } = $props();
   let ready = $state(false);
   let queueDepth = $state(0);
   // Height of the sticky nav, exposed as --nav-h so pages can stick their own
   // toolbars right below it (stories list header, …) without hardcoding pixels.
   let navEl = $state<HTMLElement>();
-  let isPublic = $derived(
+  const isPublic = $derived(
     page.url.pathname === '/login' || page.url.pathname === '/setup'
   );
 
@@ -35,11 +36,11 @@
     try {
       const { setup_needed } = await api.setupNeeded();
       if (setup_needed && page.url.pathname !== '/setup') {
-        await goto('/setup');
+        await goto(resolve('/setup'));
         return;
       }
       if (!setup_needed && page.url.pathname === '/setup') {
-        await goto('/login');
+        await goto(resolve('/login'));
         return;
       }
       if (!isPublic) {
@@ -49,7 +50,7 @@
         connectActivity();
       }
     } catch {
-      if (!isPublic) await goto('/login');
+      if (!isPublic) await goto(resolve('/login'));
     } finally {
       ready = true;
     }
@@ -71,7 +72,7 @@
   async function logout() {
     await api.logout();
     $currentUser = null;
-    await goto('/login');
+    await goto(resolve('/login'));
   }
 </script>
 
@@ -87,14 +88,14 @@
   <div class="shell">
     <nav bind:this={navEl}>
       <strong class="brand">NewsGator</strong>
-      <a href="/" class:active={page.url.pathname === '/'}>{$t('nav.stories')}</a>
-      <a href="/ai" class:active={page.url.pathname.startsWith('/ai') || page.url.pathname.startsWith('/chat')}>{$t('nav.ai')}</a>
-      <a href="/feeds" class:active={page.url.pathname.startsWith('/feeds')}>{$t('nav.feeds')}</a>
-      <a href="/activity" class:active={page.url.pathname.startsWith('/activity')}>{$t('nav.activity')}</a>
+      <a href={resolve('/')} class:active={page.url.pathname === '/'}>{$t('nav.stories')}</a>
+      <a href={resolve('/ai')} class:active={page.url.pathname.startsWith('/ai') || page.url.pathname.startsWith('/chat')}>{$t('nav.ai')}</a>
+      <a href={resolve('/feeds')} class:active={page.url.pathname.startsWith('/feeds')}>{$t('nav.feeds')}</a>
+      <a href={resolve('/activity')} class:active={page.url.pathname.startsWith('/activity')}>{$t('nav.activity')}</a>
       {#if $currentUser?.is_admin}
-        <a href="/usage" class:active={page.url.pathname.startsWith('/usage')}>{$t('nav.usage')}</a>
+        <a href={resolve('/usage')} class:active={page.url.pathname.startsWith('/usage')}>{$t('nav.usage')}</a>
       {/if}
-      <a href="/settings" class:active={page.url.pathname.startsWith('/settings')}>{$t('nav.settings')}</a>
+      <a href={resolve('/settings')} class:active={page.url.pathname.startsWith('/settings')}>{$t('nav.settings')}</a>
       <span class="spacer"></span>
       {#if queueDepth > 0}
         <span class="processing">⚙ {queueDepth}</span>
