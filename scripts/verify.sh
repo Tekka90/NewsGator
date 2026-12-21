@@ -18,8 +18,7 @@ cd "$ROOT/backend"
 PY=".venv/bin/python"
 [[ -x "$PY" ]] || { echo "backend/.venv missing: create it and install requirements first" >&2; exit 1; }
 
-step "ruff"
-.venv/bin/ruff check src tests
+# ruff runs inside scripts/quality.py (ratcheted: no new finding allowed)
 step "mypy"
 .venv/bin/mypy src
 step "pytest (unit + end-to-end pipeline, coverage gate)"
