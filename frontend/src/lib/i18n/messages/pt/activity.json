@@ -35,5 +35,8 @@
   "resumeAction": "Retomar o processamento",
   "pauseHint": "Suspende todos os pedidos ao servidor LLM (manutenção). A leitura e a recolha continuam; os artigos aguardam na fila.",
   "pauseEnvLocked": "Definido pela variável de ambiente LLM_PAUSED — altere-a no servidor.",
-  "pausedState": "Em pausa — nenhum pedido é enviado ao servidor LLM."
+  "pausedState": "Em pausa — nenhum pedido é enviado ao servidor LLM.",
+  "sweepAction": "Executar varredura de tópicos",
+  "sweepHint": "Descobrir e atualizar agora os tópicos do radar, sem esperar o agendamento.",
+  "sweepPausedHint": "O processamento LLM está pausado — retome-o primeiro."
 }

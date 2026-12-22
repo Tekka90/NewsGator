@@ -33,5 +33,8 @@
   "resumeAction": "恢復處理",
   "pauseHint": "暫停向 LLM 伺服器傳送所有請求（維護用）。閱讀與擷取照常進行，文章在佇列中等待。",
   "pauseEnvLocked": "已透過環境變數 LLM_PAUSED 設定——請在伺服器上修改。",
-  "pausedState": "已暫停——不會向 LLM 伺服器傳送任何請求。"
+  "pausedState": "已暫停——不會向 LLM 伺服器傳送任何請求。",
+  "sweepAction": "執行主題掃描",
+  "sweepHint": "立即探索並刷新雷達主題，無需等待排程。",
+  "sweepPausedHint": "LLM 處理已暫停——請先恢復。"
 }

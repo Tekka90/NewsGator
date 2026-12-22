@@ -29,6 +29,7 @@
 
   let pauseEnvLocked = $state(false);
   let pauseBusy = $state(false);
+  let sweepBusy = $state(false);
 
   async function loadPause() {
     try {
@@ -50,6 +51,17 @@
       await loadPause();
     } finally {
       pauseBusy = false;
+    }
+  }
+
+  async function sweepTopics() {
+    sweepBusy = true;
+    try {
+      await api.topics.refresh();
+    } catch {
+      /* the sweep reports back in the event log via topic_sweep_manual */
+    } finally {
+      sweepBusy = false;
     }
   }
 
@@ -185,6 +197,14 @@
       title={pauseEnvLocked ? $t('activity.pauseEnvLocked') : $t('activity.pauseHint')}
     >
       {$llmPaused ? '▶ ' + $t('activity.resumeAction') : '⏸ ' + $t('activity.pauseAction')}
+    </button>
+    <button
+      class="pausebtn"
+      onclick={sweepTopics}
+      disabled={sweepBusy || $llmPaused}
+      title={$llmPaused ? $t('activity.sweepPausedHint') : $t('activity.sweepHint')}
+    >
+      🔄 {$t('activity.sweepAction')}
     </button>
   {/if}
   <select bind:value={componentFilter}>

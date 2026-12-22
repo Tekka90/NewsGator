@@ -14,6 +14,7 @@ from app.api import stories as stories_api
 from app.api import topics as topics_api
 from app.core.config import settings
 from app.models import (
+    ActivityEvent,
     Article,
     Feed,
     Story,
@@ -76,9 +77,7 @@ def _vec(on: int, dim: int = 8, jitter: float = 0.0) -> list[float]:
     return v.tolist()
 
 
-async def _seed(
-    db_session, store: InMemoryVectorStore, *, single_host: bool = False
-) -> list[int]:
+async def _seed(db_session, store: InMemoryVectorStore, *, single_host: bool = False) -> list[int]:
     """Five stories on axis 0 (the topic) and two unrelated ones."""
     async with db_session() as s:
         feed = Feed(url="https://t.example.com/rss", title="T")
@@ -129,6 +128,35 @@ async def test_refresh_discovers_topic(client: AsyncClient, db_session, store) -
     assert len(listed) == 1 and listed[0]["unread_count"] == 5 and listed[0]["rule"] is None
     assert listed[0]["covered_story_count"] is None
     assert listed[0]["covered_unread_count"] is None
+
+
+async def test_manual_sweep_endpoint_triggers_sweep(
+    client: AsyncClient, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The admin button runs the sweep immediately and logs who triggered it."""
+    await setup_admin(client)
+    ran: list[bool] = []
+
+    async def fake_sweep() -> None:
+        ran.append(True)
+
+    monkeypatch.setattr("app.workers.scheduler.topic_refresh_sweep", fake_sweep)
+    r = await client.post("/api/topics/refresh")
+    assert r.status_code == 202, r.text
+    assert r.json() == {"scheduled": True}
+    assert ran == [True]  # the background task ran the (patched) sweep
+    async with db_session() as s:
+        actions = set((await s.scalars(select(ActivityEvent.action))).all())
+    assert "topic_sweep_manual" in actions
+
+
+async def test_manual_sweep_rejected_when_llm_paused(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_admin(client)
+    monkeypatch.setattr(settings, "llm_paused", True)
+    r = await client.post("/api/topics/refresh")
+    assert r.status_code == 409
 
 
 async def test_refresh_discovers_five_stories_from_one_domain(
@@ -206,24 +234,49 @@ def test_radar_sort_priority_and_stable_tiebreakers() -> None:
     )
     items = [
         topics_api.TopicOut(
-            id=5, label="Zulu", story_count=20, unread_count=1, recent_count=10,
-            last_story_at="2026-01-05T00:00:00+00:00", **base
+            id=5,
+            label="Zulu",
+            story_count=20,
+            unread_count=1,
+            recent_count=10,
+            last_story_at="2026-01-05T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=4, label="Alpha", story_count=10, unread_count=2, recent_count=0,
-            last_story_at="2026-01-01T00:00:00+00:00", **base
+            id=4,
+            label="Alpha",
+            story_count=10,
+            unread_count=2,
+            recent_count=0,
+            last_story_at="2026-01-01T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=3, label="Beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=3,
+            label="Beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=2, label="beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=2,
+            label="beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=1, label="beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=1,
+            label="beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
     ]
 
@@ -438,9 +491,7 @@ async def test_orphaned_detected_rule_never_becomes_a_manual_topic(
         rule.source_topic_id = None
         await s.commit()
 
-    manual = await client.get(
-        "/api/topics", params={"all": "true", "manual_only": "true"}
-    )
+    manual = await client.get("/api/topics", params={"all": "true", "manual_only": "true"})
     assert manual.status_code == 200 and manual.json() == []
 
 
@@ -603,9 +654,7 @@ async def test_groups_api_scoping_and_identity(client: AsyncClient, db_session, 
 
     topics = (await client.get("/api/topics", params={"all": "true"})).json()
     assert {t["group_id"] for t in topics} == {g["id"] for g in groups}
-    only = (
-        await client.get("/api/topics", params={"all": "true", "group": first["id"]})
-    ).json()
+    only = (await client.get("/api/topics", params={"all": "true", "group": first["id"]})).json()
     assert len(only) == 1 and only[0]["group_id"] == first["id"] and len(only[0]["position"]) == 3
 
     # ids and labels survive a second sweep
@@ -866,9 +915,7 @@ async def test_unhide_all_keeps_rules_for_future_stories(
     assert ids
 
 
-async def test_set_aside_follow_and_saved_override(
-    client: AsyncClient, db_session, store
-) -> None:
+async def test_set_aside_follow_and_saved_override(client: AsyncClient, db_session, store) -> None:
     ids, rule_id = await _muted(client, db_session, store)
     await client.delete(f"/api/topic-rules/{rule_id}", params={"keep_hidden": "true"})
     assert len((await client.get("/api/stories")).json()) == 2

@@ -4,12 +4,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_user
+from app.api.deps import admin_user, current_user
 from app.api.stories import _ignored_sql, _user_feed_ids
 from app.core.config import settings
 from app.core.db import get_session
@@ -26,7 +26,7 @@ from app.models import (
     User,
     utcnow,
 )
-from app.services import activity
+from app.services import activity, llm_client
 from app.services import topics as topics_svc
 from app.services.vectorstore import cosine_similarity, get_vector_store
 
@@ -179,6 +179,31 @@ def _require_enabled() -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Topics are disabled")
 
 
+@router.post("/topics/refresh", status_code=status.HTTP_202_ACCEPTED)
+async def trigger_topic_refresh(
+    background: BackgroundTasks,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Run the topic sweep right now instead of waiting for the schedule (admin).
+
+    The sweep re-checks the pause flag itself and serialises via its own lock, so a
+    manual trigger overlapping the scheduled run stays harmless.
+    """
+    _require_enabled()
+    if llm_client.is_paused():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "LLM processing is paused — resume it before running the sweep",
+        )
+    from app.workers.scheduler import topic_refresh_sweep
+
+    background.add_task(topic_refresh_sweep)
+    await activity.emit(session, "topics", "topic_sweep_manual", {"by": user.username})
+    await session.commit()
+    return {"scheduled": True}
+
+
 @router.get("/topics")
 async def list_topics(
     all: bool = False,
@@ -204,11 +229,7 @@ async def list_topics(
     topic_query = select(Topic).where(Topic.status == "active")
     if all and group is not None:
         topic_query = topic_query.where(Topic.group_id == group)
-    topics = (
-        {}
-        if manual_only
-        else {t.id: t for t in (await session.scalars(topic_query)).all()}
-    )
+    topics = {} if manual_only else {t.id: t for t in (await session.scalars(topic_query)).all()}
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
     window_cut = utcnow() - timedelta(days=settings.topic_window_days)
     topic_ids = list(topics)
@@ -261,9 +282,7 @@ async def list_topics(
             unread_stories.setdefault(tid, set()).add(sid)
     unread = {tid: len(stories) for tid, stories in unread_stories.items()}
     total_unread = sum(unread.values()) or 1
-    all_rules = (
-        await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))
-    ).all()
+    all_rules = (await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))).all()
     rules = {r.source_topic_id: r for r in all_rules if r.source_topic_id is not None}
     covered_stories: dict[int, int] = {}
     covered_unread: dict[int, int] = {}
@@ -437,9 +456,7 @@ async def list_topic_groups(
     groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
     if not groups:
         return []
-    topics = (
-        await session.scalars(select(Topic).where(Topic.status == "active"))
-    ).all()
+    topics = (await session.scalars(select(Topic).where(Topic.status == "active"))).all()
     unread: dict[int, int] = {}
     recent: dict[int, int] = {}
     last_story: dict[int, datetime] = {}
@@ -522,9 +539,7 @@ async def list_topic_groups(
         counts = member_rules.setdefault(group_id, {"follow": 0, "mute": 0})
         if rule.mode in counts:
             counts[rule.mode] += 1
-    positions = topics_svc.layout_positions(
-        {g.id: topics_svc.decode(g.centroid) for g in groups}
-    )
+    positions = topics_svc.layout_positions({g.id: topics_svc.decode(g.centroid) for g in groups})
     out: list[TopicGroupOut] = []
     for g in groups:
         group_rule = rules.get(g.id)
@@ -705,9 +720,7 @@ async def _rule_stats(
 
 
 async def _single_rule_out(session: AsyncSession, rule: TopicRule, user: User) -> TopicRuleOut:
-    matched, unread, hidden = (await _rule_stats(session, user, [rule.id])).get(
-        rule.id, (0, 0, 0)
-    )
+    matched, unread, hidden = (await _rule_stats(session, user, [rule.id])).get(rule.id, (0, 0, 0))
     mute = rule.mode == "mute"
     return _rule_out(rule, matched, unread if mute else 0, hidden if mute else 0)
 
@@ -749,9 +762,7 @@ async def delete_topic_rule(
     await _remove_rule(session, user, rule_id, keep_hidden)
 
 
-async def _remove_rule(
-    session: AsyncSession, user: User, rule_id: int, keep_hidden: bool
-) -> None:
+async def _remove_rule(session: AsyncSession, user: User, rule_id: int, keep_hidden: bool) -> None:
     rule = await _own_rule(session, user, rule_id)
     if keep_hidden:
         await topics_svc.set_aside_rule_matches(session, rule)
@@ -786,7 +797,7 @@ async def topic_rule_feedback(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> TopicRuleOut:
-    """"This story is not about the topic": stored as a labeled pair (invariant 9) and the
+    """ "This story is not about the topic": stored as a labeled pair (invariant 9) and the
     rule's threshold is raised just above this story's similarity, so it (and anything
     less similar) stops matching."""
     rule = await _own_rule(session, user, rule_id)

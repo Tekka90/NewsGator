@@ -1,0 +1,7 @@
+# Never copy host trees into the image: the frontend stage runs its own
+# `npm ci`, and host node_modules carry Windows shims / native binaries that
+# break the Linux build (exit 127 on `npm run build`).
+**/node_modules
+.git
+backend/.venv
+**/__pycache__

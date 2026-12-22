@@ -35,5 +35,8 @@
   "resumeAction": "Riprendi l’elaborazione",
   "pauseHint": "Sospende ogni richiesta al server LLM (manutenzione). Lettura e acquisizione continuano; gli articoli restano in coda.",
   "pauseEnvLocked": "Impostato tramite la variabile d’ambiente LLM_PAUSED: modificala sul server.",
-  "pausedState": "In pausa: nessuna richiesta viene inviata al server LLM."
+  "pausedState": "In pausa: nessuna richiesta viene inviata al server LLM.",
+  "sweepAction": "Esegui scansione temi",
+  "sweepHint": "Scopri e aggiorna subito i temi del radar, senza attendere la pianificazione.",
+  "sweepPausedHint": "L'elaborazione LLM è in pausa: riprendila prima."
 }

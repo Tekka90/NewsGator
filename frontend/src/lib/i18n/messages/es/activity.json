@@ -35,5 +35,8 @@
   "resumeAction": "Reanudar el procesamiento",
   "pauseHint": "Detiene todas las solicitudes al servidor LLM (mantenimiento). La lectura y la ingesta siguen funcionando; los artículos esperan en cola.",
   "pauseEnvLocked": "Definido mediante la variable de entorno LLM_PAUSED: cámbiala en el servidor.",
-  "pausedState": "En pausa: no se envía ninguna solicitud al servidor LLM."
+  "pausedState": "En pausa: no se envía ninguna solicitud al servidor LLM.",
+  "sweepAction": "Ejecutar barrido de temas",
+  "sweepHint": "Descubrir y actualizar ahora los temas del radar, sin esperar al programa.",
+  "sweepPausedHint": "El procesamiento LLM está en pausa: reanúdalo primero."
 }
