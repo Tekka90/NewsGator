@@ -1,0 +1,17 @@
+{
+  "title": "Termos em alta",
+  "hint": "Frequência de palavras em títulos e manchetes — janela atual vs anterior. Clique numa palavra para ver exemplos.",
+  "window": "Janela",
+  "d1": "1 dia",
+  "d3": "3 dias",
+  "d7": "7 dias",
+  "words": "Palavras",
+  "pairs": "Pares",
+  "term": "Termo",
+  "mentions": "Menções",
+  "change": "Variação",
+  "articles": "Artigos",
+  "empty": "Sem termos em alta na janela escolhida — aguarde a chegada de mais artigos.",
+  "loading": "Carregando…",
+  "error": "Não foi possível carregar os termos em alta."
+}

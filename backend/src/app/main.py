@@ -23,6 +23,7 @@ from app.api import (
     presets,
     reader_accounts,
     stories,
+    trending,
     usage,
     users,
 )
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.include_router(usage.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
     app.include_router(topics_api.router, prefix="/api")
+    app.include_router(trending.router, prefix="/api")
     app.include_router(feed.router, prefix="/api")
     return app
 
@@ -367,16 +369,24 @@ async def _migrate_schema() -> None:
             stamp = await conn.run_sync(_legacy_stamp_revision)
         logger.info("Legacy DB without alembic_version — stamping at %s", stamp)
         proc = await asyncio.create_subprocess_exec(
-            *alembic, "stamp", stamp, cwd=BACKEND_DIR,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            *alembic,
+            "stamp",
+            stamp,
+            cwd=BACKEND_DIR,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
         out, _ = await proc.communicate()
         if proc.returncode != 0:
             raise RuntimeError(f"alembic stamp failed: {out.decode()}")
 
     proc = await asyncio.create_subprocess_exec(
-        *alembic, "upgrade", "head", cwd=BACKEND_DIR,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        *alembic,
+        "upgrade",
+        "head",
+        cwd=BACKEND_DIR,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
     out, _ = await proc.communicate()
     if proc.returncode != 0:
@@ -395,7 +405,7 @@ def _create_vec_tables_sync(database_url: str) -> None:
     prefix = "sqlite+aiosqlite:///"
     if not database_url.startswith(prefix):
         return
-    path = database_url[len(prefix):]
+    path = database_url[len(prefix) :]
     if path == ":memory:":
         return
     try:

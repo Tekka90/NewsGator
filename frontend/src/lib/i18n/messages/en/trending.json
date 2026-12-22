@@ -1,0 +1,17 @@
+{
+  "title": "Trending words",
+  "hint": "Word frequency in article titles and headlines — current window vs the previous one. Click a word to see examples.",
+  "window": "Window",
+  "d1": "1 day",
+  "d3": "3 days",
+  "d7": "7 days",
+  "words": "Words",
+  "pairs": "Pairs",
+  "term": "Term",
+  "mentions": "Mentions",
+  "change": "Change",
+  "articles": "Articles",
+  "empty": "No trending words in the selected window — let more articles arrive.",
+  "loading": "Loading…",
+  "error": "Could not load trending words."
+}

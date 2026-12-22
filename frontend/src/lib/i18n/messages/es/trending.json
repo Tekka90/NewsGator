@@ -1,0 +1,17 @@
+{
+  "title": "Palabras en tendencia",
+  "hint": "Frecuencia de palabras en títulos y titulares: ventana actual vs anterior. Pulsa una palabra para ver ejemplos.",
+  "window": "Ventana",
+  "d1": "1 día",
+  "d3": "3 días",
+  "d7": "7 días",
+  "words": "Palabras",
+  "pairs": "Pares",
+  "term": "Término",
+  "mentions": "Menciones",
+  "change": "Cambio",
+  "articles": "Artículos",
+  "empty": "Sin palabras en tendencia en la ventana elegida: espera a que lleguen más artículos.",
+  "loading": "Cargando…",
+  "error": "No se pudieron cargar las palabras en tendencia."
+}

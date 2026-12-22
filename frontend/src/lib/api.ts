@@ -25,6 +25,7 @@ import type {
   TopicMode,
   TopicPreview,
   TopicRule,
+  TrendingResponse,
   UsageByFeed,
   UsageDailyRow,
   UsageSummary,
@@ -541,6 +542,10 @@ export const api = {
         method: 'PUT',
         body: { paused }
       })
+  },
+
+  trending: {
+    list: (days: number) => req<TrendingResponse>(`/trending?days=${days}`)
   },
 
   usage: {

@@ -427,3 +427,20 @@ export interface TopicGroup {
   followed_topic_count?: number;
   muted_topic_count?: number;
 }
+
+/** GET /api/trending: one ranked term with current vs previous window counts. */
+export interface TrendingWord {
+  term: string;
+  count: number;
+  delta: number;
+  articles: number;
+  /** Links to /stories/{story_id}; unclustered articles fall back to url. */
+  samples: { story_id: number | null; url: string; title: string }[];
+}
+
+export interface TrendingResponse {
+  days: number;
+  generated_at: string;
+  unigrams: TrendingWord[];
+  bigrams: TrendingWord[];
+}
