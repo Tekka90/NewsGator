@@ -13,6 +13,7 @@ build/
 !**/.env.example
 .vscode/
 .idea/
+.apple-contract-*/
 backend/newsgator.db-journal
 backend/demo_assets/
 backend/uv.lock
