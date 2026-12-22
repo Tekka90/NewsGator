@@ -36,5 +36,6 @@
   "pausedState": "已暂停——不会向 LLM 服务器发送任何请求。",
   "sweepAction": "运行主题扫描",
   "sweepHint": "立即发现并刷新雷达主题，无需等待计划时间。",
-  "sweepPausedHint": "LLM 处理已暂停——请先恢复。"
+  "sweepPausedHint": "LLM 处理已暂停——请先恢复。",
+  "sweepFailed": "无法启动主题扫描。"
 }

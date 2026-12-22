@@ -36,5 +36,6 @@
   "pausedState": "已暫停——不會向 LLM 伺服器傳送任何請求。",
   "sweepAction": "執行主題掃描",
   "sweepHint": "立即探索並刷新雷達主題，無需等待排程。",
-  "sweepPausedHint": "LLM 處理已暫停——請先恢復。"
+  "sweepPausedHint": "LLM 處理已暫停——請先恢復。",
+  "sweepFailed": "無法啟動主題掃描。"
 }

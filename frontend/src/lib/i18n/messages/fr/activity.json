@@ -38,5 +38,6 @@
   "pausedState": "En pause — aucune requête n’est envoyée au serveur LLM.",
   "sweepAction": "Lancer le balayage des sujets",
   "sweepHint": "Découvrir et actualiser immédiatement les sujets du radar, sans attendre la planification.",
-  "sweepPausedHint": "Le traitement LLM est en pause — reprenez-le d’abord."
+  "sweepPausedHint": "Le traitement LLM est en pause — reprenez-le d’abord.",
+  "sweepFailed": "Le balayage n’a pas pu être lancé."
 }

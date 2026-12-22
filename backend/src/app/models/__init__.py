@@ -198,6 +198,9 @@ class Article(Base):
         Index("ix_article_feed_story", "feed_id", "story_id"),
         # covering index for per-story count / date aggregates
         Index("ix_article_story_dates", "story_id", "published_at", "fetched_at"),
+        # single-column index for time-window queries (trending words): without it
+        # every "articles since X" scan reads the whole table
+        Index("ix_article_published_at", "published_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

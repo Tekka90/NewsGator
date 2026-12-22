@@ -38,5 +38,6 @@
   "pausedState": "Pausiert – es werden keine Anfragen an den LLM-Server gesendet.",
   "sweepAction": "Themen-Lauf starten",
   "sweepHint": "Themen für den Radar jetzt sofort erfassen – ohne auf den Zeitplan zu warten.",
-  "sweepPausedHint": "LLM-Verarbeitung pausiert – zuerst fortsetzen."
+  "sweepPausedHint": "LLM-Verarbeitung pausiert – zuerst fortsetzen.",
+  "sweepFailed": "Themenlauf konnte nicht gestartet werden."
 }

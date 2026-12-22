@@ -1,5 +1,6 @@
 """Topic Radar: pure matching contract, discovery sweep, rules, story-list filtering."""
 
+import asyncio
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -157,6 +158,40 @@ async def test_manual_sweep_rejected_when_llm_paused(
     monkeypatch.setattr(settings, "llm_paused", True)
     r = await client.post("/api/topics/refresh")
     assert r.status_code == 409
+
+
+async def test_refresh_coalesces_a_sweep_already_in_flight(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sweep arriving while one runs is absorbed, not queued for another full pass."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    runs = 0
+
+    async def slow_sweep(session) -> dict[str, int]:
+        nonlocal runs
+        runs += 1
+        started.set()
+        await release.wait()
+        return {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
+
+    monkeypatch.setattr(topics_svc, "_refresh_topics", slow_sweep)
+    monkeypatch.setattr(settings, "topics_enabled", False)  # skip the group refresh
+    empty = {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
+    async with db_session() as s:
+        first = asyncio.create_task(topics_svc.refresh_topics(s))
+        try:
+            await started.wait()
+            second = await topics_svc.refresh_topics(s)
+            assert second == empty
+            assert runs == 1  # coalesced: no second sweep behind the first
+            release.set()
+            await first
+            third = await topics_svc.refresh_topics(s)  # flag cleared → runs again
+            assert third == empty
+            assert runs == 2
+        finally:
+            release.set()  # never leave the in-flight flag set for later tests
 
 
 async def test_refresh_discovers_five_stories_from_one_domain(

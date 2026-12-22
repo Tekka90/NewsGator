@@ -187,8 +187,8 @@ async def trigger_topic_refresh(
 ) -> dict[str, Any]:
     """Run the topic sweep right now instead of waiting for the schedule (admin).
 
-    The sweep re-checks the pause flag itself and serialises via its own lock, so a
-    manual trigger overlapping the scheduled run stays harmless.
+    The sweep re-checks the pause flag itself and coalesces with a sweep already
+    in flight, so a manual trigger overlapping the scheduled run stays harmless.
     """
     _require_enabled()
     if llm_client.is_paused():
@@ -198,9 +198,11 @@ async def trigger_topic_refresh(
         )
     from app.workers.scheduler import topic_refresh_sweep
 
-    background.add_task(topic_refresh_sweep)
+    # Audit first, schedule second: if the commit fails the sweep must not run
+    # without a record of who triggered it.
     await activity.emit(session, "topics", "topic_sweep_manual", {"by": user.username})
     await session.commit()
+    background.add_task(topic_refresh_sweep)
     return {"scheduled": True}
 
 

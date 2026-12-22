@@ -36,5 +36,6 @@
   "pausedState": "一時停止中 — LLMサーバーにはリクエストを送信していません。",
   "sweepAction": "トピック走査を実行",
   "sweepHint": "スケジュールを待たずに、今すぐレーダーのトピックを探索・更新します。",
-  "sweepPausedHint": "LLM処理は一時停止中です — 先に再開してください。"
+  "sweepPausedHint": "LLM処理は一時停止中です — 先に再開してください。",
+  "sweepFailed": "トピック走査を開始できませんでした。"
 }

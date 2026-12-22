@@ -38,5 +38,6 @@
   "pausedState": "In pausa: nessuna richiesta viene inviata al server LLM.",
   "sweepAction": "Esegui scansione temi",
   "sweepHint": "Scopri e aggiorna subito i temi del radar, senza attendere la pianificazione.",
-  "sweepPausedHint": "L'elaborazione LLM è in pausa: riprendila prima."
+  "sweepPausedHint": "L'elaborazione LLM è in pausa: riprendila prima.",
+  "sweepFailed": "Impossibile avviare la scansione temi."
 }

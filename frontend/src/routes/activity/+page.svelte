@@ -30,6 +30,7 @@
   let pauseEnvLocked = $state(false);
   let pauseBusy = $state(false);
   let sweepBusy = $state(false);
+  let sweepError = $state('');
 
   async function loadPause() {
     try {
@@ -56,10 +57,13 @@
 
   async function sweepTopics() {
     sweepBusy = true;
+    sweepError = '';
     try {
       await api.topics.refresh();
-    } catch {
-      /* the sweep reports back in the event log via topic_sweep_manual */
+    } catch (err) {
+      // rejected triggers (404 topics disabled, 409 paused, 403) log no event,
+      // so the error has to be shown here or it vanishes silently
+      sweepError = err instanceof Error ? err.message : $t('activity.sweepFailed');
     } finally {
       sweepBusy = false;
     }
@@ -206,6 +210,9 @@
     >
       🔄 {$t('activity.sweepAction')}
     </button>
+    {#if sweepError}
+      <span class="sweeperr" title={sweepError}>⚠ {sweepError}</span>
+    {/if}
   {/if}
   <select bind:value={componentFilter}>
     <option value="">{$t('activity.allComponents')}</option>
@@ -357,6 +364,7 @@
   .pausebtn:hover:not(:disabled) { background: var(--gator-gold-hover); }
   .pausebtn:disabled { opacity: 0.55; cursor: default; }
   .pausedtag { color: var(--gator-gold); font-weight: 600; }
+  .sweeperr { color: var(--error); }
   h2 { font-size: 1.05rem; margin-top: 0; }
   /* pipeline table is wider than a phone screen — scroll it horizontally */
   .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }

@@ -14,8 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_user
+from app.api.stories import _user_feed_ids
 from app.core.db import get_session
-from app.models import Article, utcnow
+from app.models import Article, User, utcnow
 
 router = APIRouter(prefix="/trending", tags=["trending"], dependencies=[Depends(current_user)])
 
@@ -24,6 +25,12 @@ router = APIRouter(prefix="/trending", tags=["trending"], dependencies=[Depends(
 # that cap is the language-agnostic safety net for feeds we have no list for.
 # shortcut: no word segmentation — CJK text tokenizes as whole-sentence runs and
 # would need a segmenter (e.g. jieba) before this endpoint is useful for those.
+# Safety cap on the trending query: a 60-day window can hold tens of thousands
+# of articles and tokenising all of them per request is unbounded. Newest-first,
+# so a capped window degrades gracefully — the oldest tail (and with it part of
+# the previous window's baseline) drops out instead of the request dying.
+_MAX_WINDOW_ARTICLES = 5000
+
 _STOPWORDS = frozenset(
     """
     the a an and or but if then than that this these those of to in on at by for
@@ -96,10 +103,16 @@ def _rank(
 @router.get("")
 async def list_trending(
     days: int = Query(3, ge=1, le=30),
+    user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     now = utcnow()
     window_start = now - timedelta(days=days)
+    # Multi-user safety: trending must only see the user's own feed subscriptions,
+    # otherwise it leaks titles/URLs from other users' feeds (same filter as stories.py).
+    feed_ids = await _user_feed_ids(session, user)
+    if not feed_ids:
+        return {"days": days, "generated_at": now.isoformat(), "unigrams": [], "bigrams": []}
     rows = (
         await session.execute(
             select(
@@ -108,7 +121,15 @@ async def list_trending(
                 Article.published_at,
                 Article.title,
                 Article.headline,
-            ).where(Article.published_at >= now - timedelta(days=2 * days))
+            )
+            .where(
+                Article.feed_id.in_(feed_ids),
+                Article.published_at >= now - timedelta(days=2 * days),
+            )
+            # newest first: the sample lists stay recent and the LIMIT keeps the
+            # freshest articles when the window is capped
+            .order_by(Article.published_at.desc())
+            .limit(_MAX_WINDOW_ARTICLES)
         )
     ).all()
 

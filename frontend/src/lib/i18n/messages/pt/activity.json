@@ -38,5 +38,6 @@
   "pausedState": "Em pausa — nenhum pedido é enviado ao servidor LLM.",
   "sweepAction": "Executar varredura de tópicos",
   "sweepHint": "Descobrir e atualizar agora os tópicos do radar, sem esperar o agendamento.",
-  "sweepPausedHint": "O processamento LLM está pausado — retome-o primeiro."
+  "sweepPausedHint": "O processamento LLM está pausado — retome-o primeiro.",
+  "sweepFailed": "Não foi possível iniciar a varredura."
 }

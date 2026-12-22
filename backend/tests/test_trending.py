@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.conftest import setup_admin
 
-from app.models import Article, Feed, utcnow
+from app.models import Article, Feed, UserFeed, utcnow
 
 SeedItem = tuple[datetime | None, str, str | None]  # (published_at, title, headline)
 
@@ -17,6 +17,8 @@ async def _seed(factory: async_sessionmaker[AsyncSession], items: list[SeedItem]
         feed = Feed(url="https://trending.example.com/rss")
         s.add(feed)
         await s.flush()
+        # trending only counts the user's own subscriptions (setup_admin creates user 1)
+        s.add(UserFeed(user_id=1, feed_id=feed.id))
         for i, (published_at, title, headline) in enumerate(items):
             s.add(
                 Article(
@@ -50,6 +52,9 @@ async def test_unigram_and_bigram_ranking(
     client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
 ) -> None:
     now = utcnow()
+    # setup first: /auth/setup subscribes the admin to every pre-existing feed,
+    # which would collide with the explicit UserFeed rows _seed adds
+    await setup_admin(client)
     await _seed(
         db_session,
         [
@@ -66,7 +71,6 @@ async def test_unigram_and_bigram_ranking(
             (now - timedelta(days=5), "Owsiak: archiwum WOŚP", None),
         ],
     )
-    await setup_admin(client)
     payload = await _get(client, days=3)
 
     owsiak = _item(payload, "unigrams", "owsiak")
@@ -100,6 +104,7 @@ async def test_stopwords_are_filtered(
     client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
 ) -> None:
     now = utcnow()
+    await setup_admin(client)
     await _seed(
         db_session,
         [
@@ -110,7 +115,6 @@ async def test_stopwords_are_filtered(
             (now - timedelta(hours=4), "President speaks about chancellor policy", None),
         ],
     )
-    await setup_admin(client)
     payload = await _get(client, days=3)
 
     for stop in ("to", "nie", "jest", "the"):
@@ -135,8 +139,8 @@ async def test_article_cap_drops_background_terms(
         (now - timedelta(hours=10 + i), f"Rzadki tekst {i} z akcentem", None) for i in range(2)
     ]
     items += [(now - timedelta(hours=20 + i), f"Inny tekst {i}", None) for i in range(2)]
-    await _seed(db_session, items)
     await setup_admin(client)
+    await _seed(db_session, items)
     payload = await _get(client, days=3)
 
     # 10 articles in window → cap = 5; "tle" appears in 6 of them
@@ -150,6 +154,7 @@ async def test_window_boundary_excludes_old_articles(
     client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
 ) -> None:
     now = utcnow()
+    await setup_admin(client)
     await _seed(
         db_session,
         [
@@ -157,7 +162,6 @@ async def test_window_boundary_excludes_old_articles(
             (now - timedelta(days=10), "Neon: archiwum neon", None),
         ],
     )
-    await setup_admin(client)
     payload = await _get(client, days=3)
 
     neon = _item(payload, "unigrams", "neon")
@@ -172,6 +176,7 @@ async def test_short_single_words_excluded(
 ) -> None:
     """Single words need more than 3 characters; bigrams keep short parts."""
     now = utcnow()
+    await setup_admin(client)
     await _seed(
         db_session,
         [
@@ -179,7 +184,6 @@ async def test_short_single_words_excluded(
             (now - timedelta(hours=2), "USA AI governance rules", None),
         ],
     )
-    await setup_admin(client)
     payload = await _get(client, days=3)
 
     assert _item(payload, "unigrams", "usa") is None  # 3 chars is not >3
@@ -190,3 +194,98 @@ async def test_short_single_words_excluded(
     bigram = _item(payload, "bigrams", "usa ai")
     assert bigram is not None  # bigrams keep the short words
     assert bigram["count"] == 2
+
+
+async def test_only_subscribed_feeds_are_counted(
+    client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
+) -> None:
+    """Regression: articles from feeds without a UserFeed row must not leak in."""
+    now = utcnow()
+    await setup_admin(client)
+    async with db_session() as s:
+        own = Feed(url="https://trending.example.com/rss")
+        other = Feed(url="https://other.example.com/rss")
+        s.add_all([own, other])
+        await s.flush()
+        s.add(UserFeed(user_id=1, feed_id=own.id))
+        # twice in the subscribed feed → count passes _MIN_MENTIONS on its own
+        for i, title in enumerate(("Owsiak komentuje", "Owsiak: komentarz dnia")):
+            s.add(
+                Article(
+                    feed_id=own.id,
+                    guid=f"own{i}",
+                    url=f"https://trending.example.com/{i}",
+                    title=title,
+                    headline=None,
+                    published_at=now - timedelta(hours=1 + i),
+                )
+            )
+        # twice in the unsubscribed feed → would pass _MIN_MENTIONS if it leaked
+        for i in range(2):
+            s.add(
+                Article(
+                    feed_id=other.id,
+                    guid=f"o{i}",
+                    url=f"https://other.example.com/{i}",
+                    title="Bunkier pod ministerstwem",
+                    headline=None,
+                    published_at=now - timedelta(hours=1 + i),
+                )
+            )
+        await s.commit()
+    payload = await _get(client, days=3)
+    assert _item(payload, "unigrams", "owsiak") is not None
+    assert _item(payload, "unigrams", "bunkier") is None
+
+
+async def test_no_feeds_returns_empty_payload(
+    client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
+) -> None:
+    """A user with no subscriptions gets an empty result, not the whole archive."""
+    now = utcnow()
+    # setup runs before the feed exists → the admin subscribes to nothing
+    await setup_admin(client)
+    async with db_session() as s:
+        feed = Feed(url="https://trending.example.com/rss")
+        s.add(feed)
+        await s.flush()
+        s.add(
+            Article(
+                feed_id=feed.id,
+                guid="g0",
+                url="https://trending.example.com/0",
+                title="Owsiak rezygnuje",
+                headline=None,
+                published_at=now - timedelta(hours=1),
+            )
+        )
+        await s.commit()
+    payload = await _get(client, days=3)
+    assert payload["unigrams"] == []
+    assert payload["bigrams"] == []
+
+
+async def test_samples_are_newest_first(
+    client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
+) -> None:
+    """Each term shows at most 3 samples and they must be the newest articles."""
+    now = utcnow()
+    await setup_admin(client)
+    await _seed(
+        db_session,
+        [
+            (now - timedelta(hours=1), "Kartofle pierwsze", None),
+            (now - timedelta(hours=2), "Kartofle drugie", None),
+            (now - timedelta(hours=3), "Kartofle trzecie", None),
+            (now - timedelta(hours=4), "Kartofle czwarte", None),  # oldest → dropped
+        ],
+    )
+    payload = await _get(client, days=3)
+    kartofle = _item(payload, "unigrams", "kartofle")
+    assert kartofle is not None
+    assert kartofle["count"] == 4
+    assert [s["title"] for s in kartofle["samples"]] == [
+        "Kartofle pierwsze",
+        "Kartofle drugie",
+        "Kartofle trzecie",
+    ]

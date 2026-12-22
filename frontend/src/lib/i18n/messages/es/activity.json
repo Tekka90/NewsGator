@@ -38,5 +38,6 @@
   "pausedState": "En pausa: no se envía ninguna solicitud al servidor LLM.",
   "sweepAction": "Ejecutar barrido de temas",
   "sweepHint": "Descubrir y actualizar ahora los temas del radar, sin esperar al programa.",
-  "sweepPausedHint": "El procesamiento LLM está en pausa: reanúdalo primero."
+  "sweepPausedHint": "El procesamiento LLM está en pausa: reanúdalo primero.",
+  "sweepFailed": "No se pudo iniciar el barrido."
 }
