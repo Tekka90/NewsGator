@@ -234,6 +234,8 @@ async def summarize_article(session: AsyncSession, article: Article) -> bool:
         return False
 
     article.summary = str(result.get("summary", ""))
+    if settings.headline_in_summary:
+        article.headline = str(result.get("headline", "")) or None
     category = str(result.get("category", ""))
     article.category = category if category in taxonomy else "Uncategorized"
     suggested = result.get("suggested_category")
@@ -250,7 +252,7 @@ async def summarize_article(session: AsyncSession, article: Article) -> bool:
         latency_ms=latency_ms,
         article=article,
         prompt_chars=len(system) + len(user),
-        completion_chars=len(article.summary),
+        completion_chars=len(article.summary) + len(article.headline or ""),
     )
     await activity.emit(
         session,

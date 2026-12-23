@@ -193,36 +193,40 @@ async def _gray_zone_check(
 async def _create_story(
     session: AsyncSession, article: Article, vec: np.ndarray
 ) -> Story:
-    """New story from a single article: LLM headline, version 1, centroid stored."""
+    """New story from a single article: version 1, centroid stored.
+
+    The headline comes from the summarize call (article.headline, when
+    HEADLINE_IN_SUMMARY is on) — no extra LLM round-trip. Otherwise (flag off, summarized
+    before the flag, or the model returned no headline) a dedicated story_headline call
+    runs BEFORE any DB write: the flush below acquires SQLite's single writer lock, and an
+    LLM call (up to llm_timeout_s) must never run while that lock is held. Headline is
+    cosmetic; fall back to the article title on LLM failure.
+    """
     summary = _require_summary(article)
-    # Generate the headline BEFORE any DB write: the flush below acquires SQLite's
-    # single writer lock, and an LLM call (up to llm_timeout_s) must never run
-    # while that lock is held — it would starve every other writer (scheduler,
-    # API) for the duration of the request. Headline is cosmetic; fall back to
-    # the article title on LLM failure.
-    headline: str | None = None
+    headline: str | None = article.headline or None
     story_lang = article.language if article.language else settings.summary_language
-    try:
-        system, user = prompts.story_headline(
-            [summary],
-            lang_code=story_lang,
-            media_kind=article.media_kind,
-        )
-        with llmtrace.context("headline", label=article.title, article_id=article.id):
-            result, latency_ms = await llm_client.chat_json(system, user)
-        headline = str(result.get("headline", ""))
-        usage.record(
-            session,
-            "headline",
-            endpoint="chat",
-            model=settings.llm_model,
-            latency_ms=latency_ms,
-            article=article,
-            prompt_chars=len(system) + len(user),
-            completion_chars=len(headline),
-        )
-    except llm_client.LLMError:
-        headline = None
+    if headline is None:
+        try:
+            system, user = prompts.story_headline(
+                [summary],
+                lang_code=story_lang,
+                media_kind=article.media_kind,
+            )
+            with llmtrace.context("headline", label=article.title, article_id=article.id):
+                result, latency_ms = await llm_client.chat_json(system, user)
+            headline = str(result.get("headline", "")) or None
+            usage.record(
+                session,
+                "headline",
+                endpoint="chat",
+                model=settings.llm_model,
+                latency_ms=latency_ms,
+                article=article,
+                prompt_chars=len(system) + len(user),
+                completion_chars=len(headline or ""),
+            )
+        except llm_client.LLMError:
+            headline = None
 
     story = Story(
         category=article.category or "Uncategorized",

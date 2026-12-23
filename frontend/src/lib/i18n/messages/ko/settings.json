@@ -169,5 +169,6 @@
   "f.summary_min_sentences": "스토리 요약 최소 문장 수(1-12)",
   "f.summary_max_sentences": "스토리 요약 최대 문장 수(1-12)",
   "f.headline_min_words": "헤드라인 최소 단어 수(0 = 최소 없음, 최대 40)",
-  "f.headline_max_words": "헤드라인 최대 단어 수(1-40)"
+  "f.headline_max_words": "헤드라인 최대 단어 수(1-40)",
+  "f.headline_in_summary": "요약 호출에서 헤드라인도 생성(1 = 켜기, 0 = 끄기. 끄기 = 별도 호출, 소형 모델에 적합)"
 }

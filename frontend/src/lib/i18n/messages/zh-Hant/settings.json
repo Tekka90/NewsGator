@@ -169,5 +169,6 @@
   "f.summary_min_sentences": "報導摘要最少句數（1-12）",
   "f.summary_max_sentences": "報導摘要最多句數（1-12）",
   "f.headline_min_words": "標題最少字數（0 = 無下限，最大 40）",
-  "f.headline_max_words": "標題最多字數（1-40）"
+  "f.headline_max_words": "標題最多字數（1-40）",
+  "f.headline_in_summary": "在摘要呼叫中一併產生標題（1 = 開，0 = 關；關 = 單獨呼叫，更適合小模型）"
 }

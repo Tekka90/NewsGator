@@ -66,6 +66,7 @@ async def _embedded_article(
     summary: str,
     title: str = "An article",
     image_url: str | None = None,
+    headline: str | None = None,
 ) -> Article:
     n = next(_counter)
     async with factory() as s:
@@ -79,6 +80,7 @@ async def _embedded_article(
             title=title,
             image_url=image_url,
             summary=summary,
+            headline=headline,
             processing_state="embedded",
         )
         s.add(article)
@@ -96,6 +98,7 @@ def _mock_llm(
     merged_summary: str = "Merged summary.",
     merged_headline: str | None = None,
     headline: str = "A headline",
+    record: list[str] | None = None,
 ) -> None:
     """Mock LLM: embed returns per-text vectors keyed by exact text, else default."""
     vectors = vectors or {}
@@ -105,6 +108,8 @@ def _mock_llm(
         return [vectors.get(t, default) for t in texts]
 
     async def fake_chat_json(system: str, user: str, model: str | None = None):
+        if record is not None:
+            record.append(user)
         lowered = user.lower()
         if "same specific news event" in lowered:
             return {"same_event": same_event}, 10
@@ -141,6 +146,22 @@ async def test_new_article_creates_story(db_session, store, monkeypatch) -> None
         assert story.id in store.centroids
         dec = await s.scalar(select(ClusterDecision))
         assert dec is not None and dec.decision == "new"
+
+
+async def test_new_article_reuses_stored_headline_without_llm_call(
+    db_session, store, monkeypatch
+) -> None:
+    record: list[str] = []
+    _mock_llm(monkeypatch, default_vec=unit_vec(3), record=record)
+    article = await _embedded_article(
+        db_session, "Apple launched the iPhone 18.", headline="Stored headline"
+    )
+
+    async with db_session() as s:
+        await cluster.cluster_article(s, article.id)
+        story = await s.scalar(select(Story))
+        assert story is not None and story.title == "Stored headline"
+    assert record == []  # no chat call at all for a new story
 
 
 async def test_similar_article_attaches_and_bumps_version(

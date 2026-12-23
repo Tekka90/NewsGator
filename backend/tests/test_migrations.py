@@ -93,8 +93,9 @@ async def test_legacy_create_all_db_stamped_and_upgraded(
     # 0029 (listen position) later again, 0030 (validity stamps) with it
     # 0031 (user.ui_language) after that
     # 0032 (Topic Radar tables) after that, 0033 (topic groups) with it
-    # 0034 (story_set_aside), then 0035 (persisted Topic Rule origin)
+    # 0034 (story_set_aside), then 0035 (persisted Topic Rule origin), then 0036 (headline)
     sync_conn.execute("ALTER TABLE topic_rule DROP COLUMN source_kind")
+    sync_conn.execute("ALTER TABLE article DROP COLUMN headline")
     for table in (
         "story_set_aside", "topic_group", "topic_feedback", "story_rule_match",
         "topic_rule", "story_topic", "topic",
@@ -221,6 +222,7 @@ async def test_topic_rule_origin_backfill_preserves_provenance(
         (stamp,),
     )
     conn.execute("ALTER TABLE topic_rule DROP COLUMN source_kind")
+    conn.execute("ALTER TABLE article DROP COLUMN headline")  # pre-0036 shape
     conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
     conn.execute("INSERT INTO alembic_version (version_num) VALUES ('0034_story_set_aside')")
     conn.commit()

@@ -171,5 +171,6 @@
   "f.summary_min_sentences": "Résumé de sujet : nombre min de phrases (1-12)",
   "f.summary_max_sentences": "Résumé de sujet : nombre max de phrases (1-12)",
   "f.headline_min_words": "Titre : nombre min de mots (0 = aucun minimum, max 40)",
-  "f.headline_max_words": "Titre : nombre max de mots (1-40)"
+  "f.headline_max_words": "Titre : nombre max de mots (1-40)",
+  "f.headline_in_summary": "Titre généré dans l'appel de résumé (1 = oui, 0 = non ; non = appel séparé, mieux pour les petits modèles)"
 }

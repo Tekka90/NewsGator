@@ -12,6 +12,7 @@ build/
 !.env.example
 !**/.env.example
 .vscode/
+.idea/
 backend/newsgator.db-journal
 backend/demo_assets/
 backend/uv.lock

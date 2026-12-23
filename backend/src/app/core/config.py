@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     summary_max_sentences: int = 5
     headline_min_words: int = 0
     headline_max_words: int = 12
+    # True: the story headline is written by the per-article summarize call (one LLM call
+    # fewer per new story). False (default): a dedicated story_headline call at clustering
+    # time keeps each LLM task small, which suits weaker self-hosted models.
+    headline_in_summary: bool = False
 
     # Sharing: languages offered when sharing a story (comma-separated ISO 639-1
     # codes, filtered to the known list in prompts.LANGUAGE_NAMES). Translation

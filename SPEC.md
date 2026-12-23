@@ -129,6 +129,9 @@ erDiagram
         text   full_text     "fetched from source page (trafilatura)"
         string language      "ISO 639-1, detected"
         text   summary       "per-article, in SUMMARY_LANGUAGE"
+        string headline      "generated with the summary in the same LLM call when HEADLINE_IN_SUMMARY=true
+                            (Alembic 0036); reused as the story title when a new story is
+                            created; NULL otherwise or for articles summarized before"
         text   newsletter_intro "mail feeds only: human-written intro from the email;
                                preferred over the LLM summary when a NEW story is
                                created from this article"
@@ -282,8 +285,8 @@ flowchart TD
     B --> B1[Fetch full text from source URL<br/>trafilatura; fallback to RSS content.<br/>Recovers og:image when the RSS entry had no media]
     B1 --> C[Detect language]
     C --> D{language == SUMMARY_LANGUAGE?}
-    D -- no --> E[LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE]
-    D -- yes --> F[LLM: summarize]
+    D -- no --> E[LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE (+ headline if HEADLINE_IN_SUMMARY)]
+    D -- yes --> F[LLM: summarize (+ headline if HEADLINE_IN_SUMMARY)]
     E --> G[Embed: title + summary<br/>in SUMMARY_LANGUAGE]
     F --> G
     G --> H[ANN search: nearest NON-FROZEN story<br/>centroids, cosine similarity]
@@ -294,7 +297,7 @@ flowchart TD
     L -- yes --> J
     L -- no --> M[Create new story]
     K -- no --> M
-    M --> N[LLM: generate story headline]
+    M --> N[Story title: stored article.headline<br/>(else LLM headline call)]
     J --> N
     N --> O[Emit activity event<br/>→ §7 live status]
 ```
@@ -414,7 +417,7 @@ v1 is **data-first, no online learning**:
 | `POST /mail-accounts/{id}/test`, `POST /mail-accounts/{id}/poll` | probe IMAP login + folder existence (returns ok/errors, never the password), or poll the account immediately (202 + message count; **409 when a poll is already running** for that account) |
 | `GET/POST /reader-accounts`, `PATCH/DELETE /reader-accounts/{id}` | per-user third-party RSS reader API accounts (Google Reader API compatible: Inoreader, FreshRSS, Miniflux, The Old Reader, BazQux; own accounts only). All articles from an account are grouped into one virtual feed. Password/token is write-only (never returned) |
 | `POST /reader-accounts/{id}/test`, `POST /reader-accounts/{id}/poll` | probe reader API authentication + stream access, or poll the account immediately (202 + article count; 409 if poll currently in progress) |
-| `GET/PATCH /settings` | global: retention days, freeze window, thresholds, vector backend, story summary/headline length (`summary_min_sentences`/`summary_max_sentences` 1–12, default 3/5; `headline_min_words` 0–40 where 0 = no minimum, `headline_max_words` 1–40, default 0/12; min ≤ max, else 400) (admin). Precedence: **env var > DB override > code default**; env-set keys are reported in `env_locked`, shown read-only in the GUI, and rejected by PATCH |
+| `GET/PATCH /settings` | global: retention days, freeze window, thresholds, vector backend, story summary/headline length (`summary_min_sentences`/`summary_max_sentences` 1–12, default 3/5; `headline_min_words` 0–40 where 0 = no minimum, `headline_max_words` 1–40, default 0/12; min ≤ max, else 400; boolean `headline_in_summary`, default false = separate headline LLM call) (admin). Precedence: **env var > DB override > code default**; env-set keys are reported in `env_locked`, shown read-only in the GUI, and rejected by PATCH |
 | `POST /settings/test-llm`, `POST /settings/test-qdrant`, `POST /settings/test-readeck` | connection probes for the external services (admin); return `ok` + errors without leaking secrets |
 | `POST /stories/{id}/merge` / `POST /articles/{id}/move` | manual override when clustering is wrong (important for trust) |
 | `GET /stories/articles/{article_id}/listen-text?lang=original\|summary` | Listen (read the full article aloud): `{article_id, language, text, translated, content_status}`. `text` is the article's `full_text` cleaned by `services/listen_text.py` (pure, deterministic, language-agnostic structural cleaning: HTML/entity residue, URLs, e-mails, markdown/link residue, `[n]` footnote markers, emoji, link-dense/menu-like/duplicate lines; no keyword lists; `full_text` is never modified and no cleaned text is stored). `lang=original` (default) returns it as is; `lang=summary` translates it into `user.summary_language or SUMMARY_LANGUAGE` when `article.language` is set and differs (chunked by paragraphs within the LLM context budget, `article_translate` usage kind, `translation` activity events `article_translate_start`/`article_translated`/`article_translate_error`), cached in `ARTICLE_TRANSLATION` per (article, language) and invalidated when the cleaned source hash changes or the article is reprocessed; `translated` is true only when a translation was actually applied. `404` when the article is in no story visible to the user, `409` when there is no usable full text (`content_status != "full"` — partial/paywalled is never circumvented —, cleaned text shorter than `FULLTEXT_MIN_CHARS`, or cleaned/raw ratio < 0.2), `422` for an unknown `lang` or a text needing more than `MAX_CALLS_PER_ARTICLE` translation calls, `502` on LLM failure. Story-detail `articles[]` also carry `has_full_text` (same rule as the `409`) and `char_count` (cleaned length) |
@@ -648,8 +651,14 @@ LLM", …) in near real time.
 - Config: `LLM_BASE_URL`, `LLM_MODEL`, `EMBED_MODEL`, `LLM_API_KEY` (dummy ok),
   `SUMMARY_LANGUAGE` (e.g. `en`, `fr`, `de`) — all LLM prompts are generated with the
   target language injected ("Summarize the following article in French…").
-- Calls needed: `chat.completions` (summarize, headline, novelty check, pairwise confirm,
-  category) and `embeddings`.
+- Calls needed: `chat.completions` (summarize + category, headline, novelty check, pairwise
+  confirm) and `embeddings`. With `HEADLINE_IN_SUMMARY=true` (default `false`; also a Settings-page option, env > DB > default) the
+  per-article summarize call (`prompts.summarize_article`) also returns `headline`;
+  `article.headline` (Alembic `0036`) then becomes the story title when a new story is
+  created. The dedicated headline call (`prompts.story_headline`, usage kind `headline`)
+  stays the default path and the fallback for articles without a stored headline. Keeping it
+  separate keeps each LLM task small, which suits weaker self-hosted models. The headline is
+  refreshed by the merge call when an attached article adds new facts (§5).
 - **Context budget**: `LLM_CONTEXT_TOKENS` (default 32768, setting `llm_context_tokens`, 2048–4 000 000)
   is the model's usable window. Article text is never truncated: when `(window − 2000 reserved
   output − fixed prompt tokens) × 3 chars` is exceeded, `services/condense.py` summarises

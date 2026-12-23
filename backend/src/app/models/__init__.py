@@ -219,6 +219,9 @@ class Article(Base):
     full_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     language: Mapped[str] = mapped_column(String(8), default="")
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Generated together with the summary in one LLM call (prompts.summarize_article);
+    # reused as the story title by cluster._create_story when no headline LLM call is needed.
+    headline: Mapped[str | None] = mapped_column(String(512), nullable=True)
     category: Mapped[str | None] = mapped_column(String(128), nullable=True)
     story_id: Mapped[int | None] = mapped_column(
         ForeignKey("story.id"), nullable=True, index=True

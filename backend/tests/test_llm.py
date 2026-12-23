@@ -9,7 +9,7 @@ from sqlalchemy import select
 from tests.test_ingest import _make_feed
 
 from app.core.config import settings
-from app.models import SEED_CATEGORIES, ActivityEvent, Article, Category, CategorySuggestion
+from app.models import SEED_CATEGORIES, ActivityEvent, Article, Category, CategorySuggestion, Story
 from app.services import cluster, llm_client, process, prompts
 from app.services.vectorstore import InMemoryVectorStore, cosine_similarity
 
@@ -121,6 +121,20 @@ def test_prompt_requests_suggested_category(monkeypatch: pytest.MonkeyPatch) -> 
     assert "suggested_category" in user
 
 
+def test_prompt_headline_only_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HEADLINE_IN_SUMMARY: off = the summarize prompt stays headline-free (small task)."""
+    monkeypatch.setattr(settings, "headline_in_summary", False)
+    _system, user = prompts.summarize_article("T", "x", ["Tech"])
+    assert '"headline"' not in user
+
+    monkeypatch.setattr(settings, "headline_in_summary", True)
+    _system, user = prompts.summarize_article("T", "x", ["Tech"])
+    assert '"headline"' in user
+    assert "max 12 words" in user  # settings.headline_max_words default
+    _system, video = prompts.summarize_article("T", "x", ["Tech"], media_kind="video")
+    assert "do not reuse or imitate the original video title" in video
+
+
 # --- processing pipeline ---
 
 
@@ -194,6 +208,33 @@ async def test_process_article_summarize_and_embed(
         assert "summarize_done" in actions
         assert "embed_done" in actions
         assert "cluster_new" in actions
+
+
+async def test_process_article_headline_in_summary_makes_one_llm_call(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "headline_in_summary", True)
+    _mock_llm(monkeypatch)
+    chat_calls: list[str] = []
+
+    async def fake_chat_json(system: str, user: str, model: str | None = None):
+        chat_calls.append(user)
+        return {"summary": "A summary.", "category": "Tech", "headline": "Story headline"}, 42
+
+    monkeypatch.setattr(process.llm_client, "chat_json", fake_chat_json)
+    async with db_session() as s:
+        if await s.scalar(select(Category.id).limit(1)) is None:
+            s.add_all([Category(name=n) for n in SEED_CATEGORIES])
+            await s.commit()
+    article = await _article_in_state(db_session, "fulltext")
+
+    async with db_session() as s:
+        await process.process_article(s, article.id)
+        a = await s.get(Article, article.id)
+        assert a is not None and a.headline == "Story headline"
+        assert len(chat_calls) == 1  # summarize only, no second headline call
+        story = await s.get(Story, a.story_id)
+        assert story is not None and story.title == "Story headline"
 
 
 async def test_process_article_records_category_suggestion(
