@@ -273,9 +273,7 @@ async def _attach_to_story(
     if has_new_facts:
         try:
             story_lang = story.language or settings.summary_language
-            system, user = prompts.merge_story_summary(
-                story.summary, summary, lang_code=story_lang
-            )
+            system, user = prompts.merge_story_summary(story.summary, summary, lang_code=story_lang)
             with llmtrace.context("merge", label=story.title, article_id=article.id):
                 merged, latency_ms = await llm_client.chat_json(system, user)
             usage.record(
