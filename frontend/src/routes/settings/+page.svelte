@@ -408,7 +408,8 @@
         { key: 'summary_min_sentences' },
         { key: 'summary_max_sentences' },
         { key: 'headline_min_words' },
-        { key: 'headline_max_words' }
+        { key: 'headline_max_words' },
+        { key: 'headline_in_summary' }
       ]
     }
   ];

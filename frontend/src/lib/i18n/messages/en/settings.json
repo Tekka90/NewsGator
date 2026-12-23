@@ -171,5 +171,6 @@
   "f.summary_min_sentences": "Story summary min sentences (1-12)",
   "f.summary_max_sentences": "Story summary max sentences (1-12)",
   "f.headline_min_words": "Headline min words (0 = no minimum, max 40)",
-  "f.headline_max_words": "Headline max words (1-40)"
+  "f.headline_max_words": "Headline max words (1-40)",
+  "f.headline_in_summary": "Headline written in the summarize call (1 = on, 0 = off; off = separate call, better for small models)"
 }
