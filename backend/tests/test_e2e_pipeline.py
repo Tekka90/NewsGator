@@ -146,7 +146,7 @@ async def running_app(world: FakeWorld, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "llm_base_url", f"{world.base}/v1")
     monkeypatch.setattr(settings, "embed_base_url", None)
     monkeypatch.setattr(settings, "llm_paused", False)
-    monkeypatch.setattr(vectorstore, "_store", vectorstore.InMemoryVectorStore())
+    monkeypatch.setattr(vectorstore._holder, "store", vectorstore.InMemoryVectorStore())
     process.start_worker()
     yield world
     await process.stop_worker()

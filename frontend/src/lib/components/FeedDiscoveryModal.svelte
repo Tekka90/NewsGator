@@ -1,7 +1,11 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import { api, faviconUrl, type DiscoveryEvent } from '#lib/api';
   import type { DiscoveredFeed } from '#lib/types';
   import { t, fmt, tNow } from '#lib/i18n';
+  import { PERCENT } from '#lib/constants';
+
+  const CLOSE_DELAY_MS = 1200;
 
   let {
     open = $bindable(false),
@@ -67,7 +71,7 @@
   let expandedUrls = $state<Set<string>>(new Set());
 
   function toggleExpand(url: string) {
-    const next = new Set(expandedUrls);
+    const next = new SvelteSet(expandedUrls);
     if (next.has(url)) {
       next.delete(url);
     } else {
@@ -95,7 +99,7 @@
 
     progressCurrent = 0;
     progressTotal = 0;
-    const known = new Set(excluded);
+    const known = new SvelteSet(excluded);
     const onEvent = (event: DiscoveryEvent) => {
       if (event.type === 'stage') researchStage = event.stage;
       else if (event.type === 'progress') {
@@ -129,7 +133,7 @@
 
       if (proposeMore) {
         // Streamed arrivals are provisional: keep what was shown, then add the ranked list's new feeds.
-        const shown = new Set(excluded);
+        const shown = new SvelteSet(excluded);
         const current = results ?? [];
         const kept = current.filter((f) => shown.has(f.url));
         const newFeeds = resp.feeds.filter((f) => !shown.has(f.url));
@@ -154,7 +158,7 @@
   }
 
   function toggleSelection(url: string) {
-    const next = new Set(selectedUrls);
+    const next = new SvelteSet(selectedUrls);
     if (next.has(url)) {
       next.delete(url);
     } else {
@@ -211,7 +215,7 @@
     setTimeout(() => {
       open = false;
       reset();
-    }, 1200);
+    }, CLOSE_DELAY_MS);
   }
 
   function reset() {
@@ -237,7 +241,9 @@
     if (feed.site_url) {
       try {
         return new URL(feed.site_url).hostname;
-      } catch {}
+      } catch {
+        /* fall back to the feed URL host */
+      }
     }
     try {
       return new URL(feed.url).hostname;
@@ -335,7 +341,7 @@
             <div class="progress-track" class:indeterminate={progressTotal === 0}>
               <div
                 class="progress-fill"
-                style={progressTotal > 0 ? `width: ${(progressCurrent / progressTotal) * 100}%` : ''}
+                style={progressTotal > 0 ? `width: ${(progressCurrent / progressTotal) * PERCENT}%` : ''}
               ></div>
             </div>
           </div>
@@ -365,7 +371,7 @@
             <div class="progress-track" class:indeterminate={progressTotal === 0}>
               <div
                 class="progress-fill"
-                style={progressTotal > 0 ? `width: ${(progressCurrent / progressTotal) * 100}%` : ''}
+                style={progressTotal > 0 ? `width: ${(progressCurrent / progressTotal) * PERCENT}%` : ''}
               ></div>
             </div>
           </div>
@@ -465,7 +471,7 @@
 
                   {#if isExpanded}
                     <div class="card-samples-list">
-                      {#each feed.sample_articles as article}
+                      {#each feed.sample_articles as article, i (i)}
                         <div class="sample-item">
                           <span class="sample-icon">📄</span>
                           <div class="sample-text">

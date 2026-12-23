@@ -8,13 +8,18 @@ only a language. Discovery must never depend on this service alone.
 """
 
 import asyncio
+import logging
 import time
+from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 BASE_URL = "https://cloud.feedly.com/v3"
+logger = logging.getLogger(__name__)
+
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) NewsGator/1.0"
 
 # Minimum delay between two requests, backoff after a 429 and cache lifetime (seconds).
@@ -42,7 +47,14 @@ CATEGORY_TOPICS: dict[str, str] = {
 }
 
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-_next_slot = 0.0
+
+
+@dataclass
+class _SlotState:
+    next_slot: float = 0.0
+
+
+_slot_state = _SlotState()
 _slot_lock = asyncio.Lock()
 
 
@@ -66,11 +78,10 @@ async def _http_get(url: str, params: dict[str, Any] | None = None) -> httpx.Res
 
 
 async def _wait_for_slot() -> None:
-    global _next_slot
     async with _slot_lock:
         now = time.monotonic()
-        slot = max(now, _next_slot)
-        _next_slot = slot + SPACING_S
+        slot = max(now, _slot_state.next_slot)
+        _slot_state.next_slot = slot + SPACING_S
     delay = slot - now
     if delay > 0:
         await asyncio.sleep(delay)
@@ -100,6 +111,20 @@ def parse_feeds(data: Any, key: str) -> list[dict[str, Any]]:
     return feeds
 
 
+def _feeds_from_response(resp: httpx.Response, key: str, cache_key: str) -> list[dict[str, Any]]:
+    if resp.status_code != HTTPStatus.OK:
+        # Unknown topics answer 4xx; remember it so the same word is not retried.
+        if HTTPStatus.BAD_REQUEST <= resp.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
+            _cache[cache_key] = (time.monotonic(), [])
+        return []
+    try:
+        feeds = parse_feeds(resp.json(), key)
+    except ValueError:
+        return []
+    _cache[cache_key] = (time.monotonic(), feeds)
+    return feeds
+
+
 async def _fetch(path: str, params: dict[str, Any] | None, key: str) -> list[dict[str, Any]]:
     url = f"{BASE_URL}/{path}"
     cache_key = url + "?" + "&".join(f"{k}={v}" for k, v in sorted((params or {}).items()))
@@ -111,23 +136,14 @@ async def _fetch(path: str, params: dict[str, Any] | None, key: str) -> list[dic
         try:
             resp = await _http_get(url, params)
         except Exception:
+            logger.debug("feed directory request failed: %s", url, exc_info=True)
             return []
-        if resp.status_code == 429:
+        if resp.status_code == HTTPStatus.TOO_MANY_REQUESTS:
             if attempt == 0:
                 await asyncio.sleep(BACKOFF_S)
                 continue
             return []
-        if resp.status_code != 200:
-            # Unknown topics answer 4xx; remember it so the same word is not retried.
-            if 400 <= resp.status_code < 500:
-                _cache[cache_key] = (time.monotonic(), [])
-            return []
-        try:
-            feeds = parse_feeds(resp.json(), key)
-        except ValueError:
-            return []
-        _cache[cache_key] = (time.monotonic(), feeds)
-        return feeds
+        return _feeds_from_response(resp, key, cache_key)
     return []
 
 

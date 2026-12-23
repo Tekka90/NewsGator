@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { SvelteMap } from 'svelte/reactivity';
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { api } from '#lib/api';
   import { t } from '#lib/i18n';
@@ -34,6 +36,123 @@
   const DECLUTTER_MS = 200;
 
   const DOUBLE_TAP_MS = 350;
+
+  // Rendering/interaction tuning of the constellation canvas.
+  const BYTE_MASK = 255;
+  const RGB_RED_SHIFT = 16;
+  const RGB_GREEN_SHIFT = 8;
+  const FOREST_HEX = 0x146b3a;
+  const FOREST_DARK_HEX = 0x0b3d2a;
+  const LEAF_HEX = 0x49a85a;
+  const GOLD_HEX = 0xf2b827;
+  const PAPER_HEX = 0xf8f7f1;
+  const MUTED_CORE_HEX = 0x5a645e;
+  const SCORE_WEIGHTS = { volume: 0.4, unread: 0.35, recent: 0.25 };
+  const SCORE_EPSILON = 1e-6;
+  const FULL_RADIUS = { base: 5, range: 21 };
+  const SMALL_RADIUS = 2.5;
+  const PHASE_STEP = 1.7;
+  const NEVER_MS = -1e9;
+  const TOAST_MS = 2600;
+  const INITIAL_YAW = 0.6;
+  const INITIAL_PITCH = -0.25;
+  const MAX_PITCH = 1.3;
+  const MIN_ZOOM = 0.5;
+  const MAX_ZOOM = 3;
+  const BACKDROP = { radius: 0.75, innerMix: 0.18, midStop: 0.55, midDarken: 0.55, outerDarken: 0.88 };
+  const STAR_FIELD = {
+    count: 140,
+    seed: 7,
+    lcgMultiplier: 16807,
+    lcgModulus: 2147483647,
+    minSize: 0.4,
+    sizeRange: 1.1,
+    phaseRange: 6.3,
+    twinkleMs: 1100,
+    reducedTwinkle: 0.6,
+    twinkleBase: 0.5,
+    twinkleAmplitude: 0.5,
+    alphaBase: 0.12,
+    alphaGain: 0.35,
+    parallaxX: 14,
+    parallaxY: 10,
+    pixelScale: 1.3
+  };
+  const SCENE = { unitRatio: 0.62, referenceSize: 700, easeRate: 6 };
+  const LABEL = {
+    minFont: 10,
+    maxFont: 18,
+    fontRadiusFactor: 0.28,
+    minFontScale: 0.85,
+    maxFontScale: 1.25,
+    minDim: 0.5,
+    offsetX: 4,
+    radiusOffset: 1.5,
+    minDepth: 0.35,
+    depthBase: 0.45,
+    focusFactor: 0.95,
+    muteFade: 0.55,
+    minAlpha: 0.03,
+    shadowAlpha: 0.7,
+    shadowBlur: 4,
+    followTint: 0.6
+  };
+  const NODE = {
+    pulseMs: 700,
+    pulseAmplitude: 0.05,
+    smallDim: 0.55,
+    depthAlphaBase: 0.45,
+    depthAlphaGain: 0.55,
+    glowFull: 1.3,
+    glowLit: 0.35,
+    glowSmall: 1.2,
+    glowInner: 0.9,
+    glowAlphaBase: 0.15,
+    glowAlphaGain: 0.7,
+    glowStrength: 0.45,
+    groupSaturation: 0.62,
+    groupLightness: 0.52,
+    coreWhiteMix: 0.35,
+    coreMuteMix: 0.6,
+    coreFollowMix: 0.35,
+    bodyMix: 0.2,
+    highlightOffset: 0.3,
+    rimAlphaBase: 0.55,
+    rimAlphaGain: 0.45,
+    followEpsilon: 0.02
+  };
+  const MANUAL_RING = {
+    dash: 0.28,
+    gap: 0.2,
+    minDash: 2,
+    alpha: 0.85,
+    muteFade: 0.5,
+    minWidth: 1.2,
+    widthRatio: 0.1,
+    radius: 1.55,
+    followRadius: 1.9
+  };
+  const FOLLOW_RING = { alpha: 0.9, minWidth: 1.5, widthRatio: 0.14, radius: 1.45 };
+  const HIT = { radiusFactor: 1.3, fullMin: 14, smallMin: 10 };
+  const GESTURE = {
+    dragThreshold: 6,
+    rotateSpeed: 0.006,
+    inertiaPerSecond: 60,
+    wheelSpeed: 0.0015,
+    longTapGuardMs: 400
+  };
+  const FRAME = {
+    maxDt: 0.1,
+    maxStepMs: 1000,
+    focusEase: 5,
+    focusEpsilon: 0.002,
+    minSpin: 0.01,
+    spinDamping: 3,
+    idleMs: 1500,
+    radiusEpsilon: 0.02,
+    stateEpsilon: 0.01,
+    labelEpsilon: 0.02
+  };
 
   // A star is a topic, or a topic group (galaxy) dressed as one so both levels share the canvas.
   type Star = Topic & { group?: TopicGroup };
@@ -99,11 +218,16 @@
   let reduced = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const rgbOf = (n: number): RGB => [
+    (n >> RGB_RED_SHIFT) & BYTE_MASK,
+    (n >> RGB_GREEN_SHIFT) & BYTE_MASK,
+    n & BYTE_MASK
+  ];
   const hex = (v: string, fallback: RGB): RGB => {
     const m = /^#?([0-9a-f]{6})$/i.exec(v.trim());
     if (!m) return fallback;
     const n = parseInt(m[1], 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    return rgbOf(n);
   };
   const rgba = (c: RGB, a: number) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a))})`;
   const mix = (a: RGB, b: RGB, k: number): RGB => [
@@ -116,11 +240,11 @@
     const cs = getComputedStyle(document.documentElement);
     const g = (name: string, fb: RGB) => hex(cs.getPropertyValue(name), fb);
     palette = {
-      forest: g('--gator-forest', [20, 107, 58]),
-      forestDark: g('--gator-forest-dark', [11, 61, 42]),
-      leaf: g('--gator-leaf', [73, 168, 90]),
-      gold: g('--gator-gold', [242, 184, 39]),
-      paper: g('--gator-paper', [248, 247, 241])
+      forest: g('--gator-forest', rgbOf(FOREST_HEX)),
+      forestDark: g('--gator-forest-dark', rgbOf(FOREST_DARK_HEX)),
+      leaf: g('--gator-leaf', rgbOf(LEAF_HEX)),
+      gold: g('--gator-gold', rgbOf(GOLD_HEX)),
+      paper: g('--gator-paper', rgbOf(PAPER_HEX))
     };
   }
 
@@ -138,19 +262,23 @@
       if (v === 'volume') return x.story_count / mS;
       if (v === 'unread') return x.unread_count / mU;
       if (v === 'recent') return x.recent_count / mR;
-      return 0.4 * (x.story_count / mS) + 0.35 * (x.unread_count / mU) + 0.25 * (x.recent_count / mR);
+      return (
+        SCORE_WEIGHTS.volume * (x.story_count / mS) +
+        SCORE_WEIGHTS.unread * (x.unread_count / mU) +
+        SCORE_WEIGHTS.recent * (x.recent_count / mR)
+      );
     });
   }
 
   function applyView() {
     const sc = scores(topics, view);
-    const top = Math.max(1e-6, ...sc);
+    const top = Math.max(SCORE_EPSILON, ...sc);
     const flags = topNFlags(sc, TOP_STARS);
     nodes.forEach((n, i) => {
       n.score = sc[i];
       n.full = showAll || atGroups() || flags[i];
       // normalised so the biggest topic of the current view is always the largest
-      n.rTarget = n.full ? 5 + 21 * Math.sqrt(sc[i] / top) : 2.5;
+      n.rTarget = n.full ? FULL_RADIUS.base + FULL_RADIUS.range * Math.sqrt(sc[i] / top) : SMALL_RADIUS;
     });
     ranked = sortRadar(nodes.map((n) => n.topic));
     needsDraw = true;
@@ -195,7 +323,7 @@
         rTarget: 5,
         mute: tp.rule?.mode === 'mute' ? 1 : 0,
         follow: tp.rule?.mode === 'follow' ? 1 : 0,
-        phase: i * 1.7,
+        phase: i * PHASE_STEP,
         score: 0,
         full: true,
         hue: hueOf(tp, p),
@@ -257,7 +385,7 @@
       found = r.stars.filter((x) => x.position);
       landed = r.level;
     } catch {
-      found = [];
+      /* keep the empty result */
     }
     if (level !== asked) return; // the user moved on while this was loading
     level = landed;
@@ -288,7 +416,7 @@
     showAll = false;
     zoom = 1;
     shownLabels = new Set();
-    lastDeclutter = -1e9;
+    lastDeclutter = NEVER_MS;
     needsDraw = true;
     void load();
   }
@@ -306,7 +434,7 @@
   function say(msg: string) {
     toast = msg;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = ''), 2600);
+    toastTimer = setTimeout(() => (toast = ''), TOAST_MS);
   }
 
   async function addTopic(e: Event) {
@@ -367,8 +495,8 @@
   }
 
   // --- 3D state ---
-  let yaw = 0.6;
-  let pitch = -0.25;
+  let yaw = INITIAL_YAW;
+  let pitch = INITIAL_PITCH;
   let vYaw = 0;
   let zoom = 1;
   let width = 0;
@@ -378,17 +506,189 @@
   let needsDraw = true;
   let focusAnim: { yaw: number; pitch: number; zoom: number } | null = null;
   let shownLabels = new Set<number>();
-  let lastDeclutter = -1e9;
+  let lastDeclutter = NEVER_MS;
   let stars: { x: number; y: number; s: number; p: number }[] = [];
 
-  function project(n: Node, cy: number, sy_: number, cp: number, sp: number, unit: number) {
+  interface Rotation {
+    cy: number;
+    sy: number;
+    cp: number;
+    sp: number;
+  }
+
+  function project(n: Node, rot: Rotation, unit: number) {
     const [x, y, z] = n.pos;
-    const x1 = x * cy + z * sy_;
-    const z1 = -x * sy_ + z * cy;
-    const y2 = y * cp - z1 * sp;
-    const z2 = y * sp + z1 * cp;
+    const x1 = x * rot.cy + z * rot.sy;
+    const z1 = -x * rot.sy + z * rot.cy;
+    const y2 = y * rot.cp - z1 * rot.sp;
+    const z2 = y * rot.sp + z1 * rot.cp;
     const f = CAMERA / (CAMERA - z2);
     return { sx: width / 2 + x1 * unit * f, sy: height / 2 + y2 * unit * f, f, z: z2 };
+  }
+
+  function drawBackdrop(ctx: CanvasRenderingContext2D, p: Palette, now: number) {
+    const bg = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      0,
+      width / 2,
+      height / 2,
+      Math.max(width, height) * BACKDROP.radius
+    );
+    bg.addColorStop(0, rgba(mix(p.forestDark, p.forest, BACKDROP.innerMix), 1));
+    bg.addColorStop(BACKDROP.midStop, rgba(mix(p.forestDark, [0, 0, 0], BACKDROP.midDarken), 1));
+    bg.addColorStop(1, rgba(mix(p.forestDark, [0, 0, 0], BACKDROP.outerDarken), 1));
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    const F = STAR_FIELD;
+    for (const s of stars) {
+      const tw = reduced
+        ? F.reducedTwinkle
+        : F.twinkleBase + F.twinkleAmplitude * Math.sin(now / F.twinkleMs + s.p);
+      ctx.fillStyle = rgba(p.paper, F.alphaBase + F.alphaGain * tw * s.s);
+      const x = (((s.x * width - yaw * F.parallaxX * s.s) % width) + width) % width;
+      ctx.fillRect(x, s.y * height - pitch * F.parallaxY * s.s, s.s * F.pixelScale, s.s * F.pixelScale);
+    }
+  }
+
+  function updateNodes(focusNode: Node | undefined, k: number, rot: Rotation, unit: number, scale: number) {
+    for (const n of nodes) {
+      const mt = n.topic.rule?.mode === 'mute' ? 1 : 0;
+      const ft = n.topic.rule?.mode === 'follow' ? 1 : 0;
+      n.r += (n.rTarget - n.r) * k;
+      n.mute += (mt - n.mute) * k;
+      n.follow += (ft - n.follow) * k;
+      const dimT = focusNode && distance3(n.pos, focusNode.pos) > NEIGHBOURHOOD ? DIM_ALPHA : 1;
+      n.dim = reduced ? dimT : n.dim + (dimT - n.dim) * k;
+      const pr = project(n, rot, unit);
+      n.sx = pr.sx;
+      n.sy = pr.sy;
+      n.depth = (pr.z + 1) / 2; // 0 far .. 1 near
+      n.sr = n.r * scale * pr.f * Math.sqrt(zoom);
+    }
+  }
+
+  const fontOf = (n: Node, scale: number) =>
+    Math.round(
+      Math.max(LABEL.minFont, Math.min(LABEL.maxFont, LABEL.minFont + (n.r - FULL_RADIUS.base) * LABEL.fontRadiusFactor)) *
+        Math.max(LABEL.minFontScale, Math.min(LABEL.maxFontScale, scale))
+    );
+  const labelFont = (fs: number) => `600 ${fs}px ui-rounded, ui-sans-serif, system-ui, sans-serif`;
+
+  function declutter(ctx: CanvasRenderingContext2D, focusNode: Node | undefined, scale: number) {
+    const boxes: LabelBox[] = [];
+    for (const n of nodes) {
+      if (!n.full) continue;
+      const isFocus = n === focusNode;
+      if (!isFocus && n.dim < LABEL.minDim) continue;
+      const fs = fontOf(n, scale);
+      ctx.font = labelFont(fs);
+      boxes.push({
+        id: n.topic.id,
+        score: n.score,
+        x: n.sx + n.sr * LABEL.radiusOffset + LABEL.offsetX,
+        y: n.sy - fs / 2,
+        w: ctx.measureText(n.topic.label).width,
+        h: fs,
+        force: isFocus || !!n.topic.group
+      });
+    }
+    shownLabels = declutterLabels(boxes);
+  }
+
+  interface Frame {
+    ctx: CanvasRenderingContext2D;
+    p: Palette;
+    now: number;
+    k: number;
+    scale: number;
+    focusNode: Node | undefined;
+  }
+
+  function drawOrb({ ctx, p }: Frame, n: Node, R: number, lit: number, depthA: number) {
+    const glowR = R * (n.full ? NODE.glowFull + NODE.glowLit * lit : NODE.glowSmall);
+    const hue = n.topic.group
+      ? hslToRgb(n.hue, GROUP_SAT, GROUP_LIGHT)
+      : hslToRgb(n.hue, NODE.groupSaturation, NODE.groupLightness);
+    const white: RGB = [BYTE_MASK, BYTE_MASK, BYTE_MASK];
+    const muted = rgbOf(MUTED_CORE_HEX);
+    const core = mix(mix(white, hue, NODE.coreWhiteMix), mix(p.forestDark, muted, NODE.coreMuteMix), n.mute);
+    const halo = mix(hue, p.gold, n.follow);
+    const coreC = mix(core, mix(p.gold, white, NODE.coreFollowMix), n.follow);
+    const glowA = (NODE.glowAlphaBase + NODE.glowAlphaGain * lit) * depthA;
+
+    // short, faint halo first, then a solid disc with a crisp edge
+    const g = ctx.createRadialGradient(n.sx, n.sy, R * NODE.glowInner, n.sx, n.sy, glowR);
+    g.addColorStop(0, rgba(halo, glowA * NODE.glowStrength));
+    g.addColorStop(1, rgba(halo, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(n.sx, n.sy, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const body = mix(halo, coreC, NODE.bodyMix);
+    const hl = R * NODE.highlightOffset;
+    const d = ctx.createRadialGradient(n.sx - hl, n.sy - hl, 0, n.sx, n.sy, R);
+    d.addColorStop(0, rgba(coreC, depthA));
+    d.addColorStop(1, rgba(body, depthA * (NODE.rimAlphaBase + NODE.rimAlphaGain * lit)));
+    ctx.fillStyle = d;
+    ctx.beginPath();
+    ctx.arc(n.sx, n.sy, R, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawRings(ctx: CanvasRenderingContext2D, p: Palette, n: Node, R: number, depthA: number) {
+    const M = MANUAL_RING;
+    if (n.topic.manual) {
+      ctx.save();
+      ctx.setLineDash([Math.max(M.minDash, R * M.dash), Math.max(M.minDash, R * M.gap)]);
+      ctx.strokeStyle = rgba(p.paper, M.alpha * depthA * (1 - M.muteFade * n.mute));
+      ctx.lineWidth = Math.max(M.minWidth, R * M.widthRatio);
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, R * (n.follow > NODE.followEpsilon ? M.followRadius : M.radius), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (n.follow > NODE.followEpsilon) {
+      const F = FOLLOW_RING;
+      ctx.strokeStyle = rgba(p.gold, F.alpha * n.follow * depthA);
+      ctx.lineWidth = Math.max(F.minWidth, R * F.widthRatio);
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, R * F.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  function drawLabel({ ctx, p, k, scale, focusNode }: Frame, n: Node, R: number) {
+    const isFocus = n === focusNode;
+    const wantLabel = n.full && shownLabels.has(n.topic.id);
+    n.labelA += ((wantLabel ? 1 : 0) - n.labelA) * (reduced ? 1 : k);
+    const depthFade = Math.max(LABEL.minDepth, Math.min(1, LABEL.depthBase + n.depth)) * LABEL.focusFactor;
+    let la = n.labelA * (isFocus ? 1 : depthFade);
+    la *= (1 - LABEL.muteFade * n.mute) * (isFocus ? 1 : n.dim);
+    if (la > LABEL.minAlpha) {
+      ctx.font = labelFont(fontOf(n, scale));
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = rgba([0, 0, 0], LABEL.shadowAlpha * la);
+      ctx.shadowBlur = LABEL.shadowBlur;
+      ctx.fillStyle = rgba(mix(p.paper, p.gold, n.follow * LABEL.followTint), la);
+      ctx.fillText(n.topic.label, n.sx + R * LABEL.radiusOffset + LABEL.offsetX, n.sy);
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  function drawNode(frame: Frame, n: Node) {
+    const { ctx, p, now } = frame;
+    const pulse = reduced ? 1 : 1 + NODE.pulseAmplitude * Math.sin(now / NODE.pulseMs + n.phase) * (1 - n.mute);
+    const lit = 1 - n.mute;
+    const R = n.sr * pulse;
+    const smallF = n.full ? 1 : NODE.smallDim; // unlabelled dots stay dim
+    const depthA = (NODE.depthAlphaBase + NODE.depthAlphaGain * n.depth) * n.dim * smallF;
+    drawOrb(frame, n, R, lit, depthA);
+    drawRings(ctx, p, n, R, depthA);
+    drawLabel(frame, n, R);
   }
 
   function draw(now: number, dt: number) {
@@ -398,142 +698,30 @@
     const p = palette;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const bg = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, Math.max(width, height) * 0.75);
-    bg.addColorStop(0, rgba(mix(p.forestDark, p.forest, 0.18), 1));
-    bg.addColorStop(0.55, rgba(mix(p.forestDark, [0, 0, 0], 0.55), 1));
-    bg.addColorStop(1, rgba(mix(p.forestDark, [0, 0, 0], 0.88), 1));
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, width, height);
+    drawBackdrop(ctx, p, now);
 
-    for (const s of stars) {
-      const tw = reduced ? 0.6 : 0.5 + 0.5 * Math.sin(now / 1100 + s.p);
-      ctx.fillStyle = rgba(p.paper, 0.12 + 0.35 * tw * s.s);
-      const x = (((s.x * width - yaw * 14 * s.s) % width) + width) % width;
-      ctx.fillRect(x, s.y * height - pitch * 10 * s.s, s.s * 1.3, s.s * 1.3);
-    }
-
-    const unit = (Math.min(width, height) / 2) * 0.62 * zoom;
-    const scale = Math.min(width, height) / 700;
-    const cy = Math.cos(yaw);
-    const sy_ = Math.sin(yaw);
-    const cp = Math.cos(pitch);
-    const sp = Math.sin(pitch);
-    const k = 1 - Math.exp(-dt * 6);
+    const unit = (Math.min(width, height) / 2) * SCENE.unitRatio * zoom;
+    const scale = Math.min(width, height) / SCENE.referenceSize;
+    const rot: Rotation = { cy: Math.cos(yaw), sy: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) };
+    const k = 1 - Math.exp(-dt * SCENE.easeRate);
     const focusNode = focused ? nodes.find((x) => x.topic.id === focused!.id) : undefined;
 
-    for (const n of nodes) {
-      const mt = n.topic.rule?.mode === 'mute' ? 1 : 0;
-      const ft = n.topic.rule?.mode === 'follow' ? 1 : 0;
-      n.r += (n.rTarget - n.r) * k;
-      n.mute += (mt - n.mute) * k;
-      n.follow += (ft - n.follow) * k;
-      const dimT = focusNode && distance3(n.pos, focusNode.pos) > NEIGHBOURHOOD ? DIM_ALPHA : 1;
-      n.dim = reduced ? dimT : n.dim + (dimT - n.dim) * k;
-      const pr = project(n, cy, sy_, cp, sp, unit);
-      n.sx = pr.sx;
-      n.sy = pr.sy;
-      n.depth = (pr.z + 1) / 2; // 0 far .. 1 near
-      n.sr = n.r * scale * pr.f * Math.sqrt(zoom);
-    }
+    updateNodes(focusNode, k, rot, unit, scale);
     const order = [...nodes].sort((a, b) => a.depth - b.depth);
 
-    const fontOf = (n: Node) =>
-      Math.round(Math.max(10, Math.min(18, 10 + (n.r - 5) * 0.28)) * Math.max(0.85, Math.min(1.25, scale)));
     if (now - lastDeclutter > DECLUTTER_MS) {
       lastDeclutter = now;
-      const boxes: LabelBox[] = [];
-      for (const n of nodes) {
-        if (!n.full) continue;
-        const isFocus = n === focusNode;
-        if (!isFocus && n.dim < 0.5) continue;
-        const fs = fontOf(n);
-        ctx.font = `600 ${fs}px ui-rounded, ui-sans-serif, system-ui, sans-serif`;
-        boxes.push({
-          id: n.topic.id,
-          score: n.score,
-          x: n.sx + n.sr * 1.5 + 4,
-          y: n.sy - fs / 2,
-          w: ctx.measureText(n.topic.label).width,
-          h: fs,
-          force: isFocus || !!n.topic.group
-        });
-      }
-      shownLabels = declutterLabels(boxes);
+      declutter(ctx, focusNode, scale);
     }
 
-    for (const n of order) {
-      const pulse = reduced ? 1 : 1 + 0.05 * Math.sin(now / 700 + n.phase) * (1 - n.mute);
-      const lit = 1 - n.mute;
-      const R = n.sr * pulse;
-      const smallF = n.full ? 1 : 0.55; // unlabelled dots stay dim
-      const depthA = (0.45 + 0.55 * n.depth) * n.dim * smallF;
-      const glowR = R * (n.full ? 1.3 + 0.35 * lit : 1.2);
-
-      const hue = n.topic.group ? hslToRgb(n.hue, GROUP_SAT, GROUP_LIGHT) : hslToRgb(n.hue, 0.62, 0.52);
-      const core = mix(mix([255, 255, 255], hue, 0.35), mix(p.forestDark, [90, 100, 94], 0.6), n.mute);
-      const halo = mix(hue, p.gold, n.follow);
-      const coreC = mix(core, mix(p.gold, [255, 255, 255], 0.35), n.follow);
-      const glowA = (0.15 + 0.7 * lit) * depthA;
-
-      // short, faint halo first, then a solid disc with a crisp edge
-      const g = ctx.createRadialGradient(n.sx, n.sy, R * 0.9, n.sx, n.sy, glowR);
-      g.addColorStop(0, rgba(halo, glowA * 0.45));
-      g.addColorStop(1, rgba(halo, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(n.sx, n.sy, glowR, 0, Math.PI * 2);
-      ctx.fill();
-
-      const body = mix(halo, coreC, 0.2);
-      const d = ctx.createRadialGradient(n.sx - R * 0.3, n.sy - R * 0.3, 0, n.sx, n.sy, R);
-      d.addColorStop(0, rgba(coreC, depthA));
-      d.addColorStop(1, rgba(body, depthA * (0.55 + 0.45 * lit)));
-      ctx.fillStyle = d;
-      ctx.beginPath();
-      ctx.arc(n.sx, n.sy, R, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (n.topic.manual) {
-        ctx.save();
-        ctx.setLineDash([Math.max(2, R * 0.28), Math.max(2, R * 0.2)]);
-        ctx.strokeStyle = rgba(p.paper, 0.85 * depthA * (1 - 0.5 * n.mute));
-        ctx.lineWidth = Math.max(1.2, R * 0.1);
-        ctx.beginPath();
-        ctx.arc(n.sx, n.sy, R * (n.follow > 0.02 ? 1.9 : 1.55), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      if (n.follow > 0.02) {
-        ctx.strokeStyle = rgba(p.gold, 0.9 * n.follow * depthA);
-        ctx.lineWidth = Math.max(1.5, R * 0.14);
-        ctx.beginPath();
-        ctx.arc(n.sx, n.sy, R * 1.45, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      const isFocus = n === focusNode;
-      const wantLabel = n.full && shownLabels.has(n.topic.id);
-      n.labelA += ((wantLabel ? 1 : 0) - n.labelA) * (reduced ? 1 : k);
-      let la = n.labelA * (isFocus ? 1 : Math.max(0.35, Math.min(1, 0.45 + n.depth)) * 0.95);
-      la *= (1 - 0.55 * n.mute) * (isFocus ? 1 : n.dim);
-      if (la > 0.03) {
-        const fs = fontOf(n);
-        ctx.font = `600 ${fs}px ui-rounded, ui-sans-serif, system-ui, sans-serif`;
-        ctx.textBaseline = 'middle';
-        ctx.shadowColor = rgba([0, 0, 0], 0.7 * la);
-        ctx.shadowBlur = 4;
-        ctx.fillStyle = rgba(mix(p.paper, p.gold, n.follow * 0.6), la);
-        ctx.fillText(n.topic.label, n.sx + R * 1.5 + 4, n.sy);
-        ctx.shadowBlur = 0;
-      }
-    }
+    const frame: Frame = { ctx, p, now, k, scale, focusNode };
+    for (const n of order) drawNode(frame, n);
   }
 
   function hit(x: number, y: number): Node | null {
     let best: Node | null = null;
     for (const n of nodes) {
-      const rad = Math.max(n.sr * 1.3, n.full ? 14 : 10);
+      const rad = Math.max(n.sr * HIT.radiusFactor, n.full ? HIT.fullMin : HIT.smallMin);
       if (Math.hypot(n.sx - x, n.sy - y) <= rad && (!best || n.depth > best.depth)) best = n;
     }
     return best;
@@ -573,9 +761,15 @@
     onMq();
     mq.addEventListener('change', onMq);
 
-    let seed = 7;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    stars = Array.from({ length: 140 }, () => ({ x: rnd(), y: rnd(), s: 0.4 + rnd() * 1.1, p: rnd() * 6.3 }));
+    let seed = STAR_FIELD.seed;
+    const rnd = () =>
+      (seed = (seed * STAR_FIELD.lcgMultiplier) % STAR_FIELD.lcgModulus) / STAR_FIELD.lcgModulus;
+    stars = Array.from({ length: STAR_FIELD.count }, () => ({
+      x: rnd(),
+      y: rnd(),
+      s: STAR_FIELD.minSize + rnd() * STAR_FIELD.sizeRange,
+      p: rnd() * STAR_FIELD.phaseRange
+    }));
 
     const resize = () => {
       const r = wrap.getBoundingClientRect();
@@ -591,7 +785,7 @@
     resize();
 
     // --- pointer handling ---
-    const pointers = new Map<number, { x: number; y: number }>();
+    const pointers = new SvelteMap<number, { x: number; y: number }>();
     let pinchDist = 0;
     let downNode: Node | null = null;
     let downAt = { x: 0, y: 0 };
@@ -649,20 +843,20 @@
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (pinchDist > 0) zoom = Math.max(0.5, Math.min(3, zoom * (d / pinchDist)));
+        if (pinchDist > 0) zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * (d / pinchDist)));
         pinchDist = d;
         return;
       }
-      if (!moved && Math.hypot(pt.x - downAt.x, pt.y - downAt.y) > 6) {
+      if (!moved && Math.hypot(pt.x - downAt.x, pt.y - downAt.y) > GESTURE.dragThreshold) {
         moved = true;
         clearTimeout(longTimer);
       }
       if (moved) {
         const dx = pt.x - prev.x;
         const dy = pt.y - prev.y;
-        yaw += dx * 0.006;
-        pitch = Math.max(-1.3, Math.min(1.3, pitch + dy * 0.006));
-        vYaw = dx * 0.006 * 60;
+        yaw += dx * GESTURE.rotateSpeed;
+        pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch + dy * GESTURE.rotateSpeed));
+        vYaw = dx * GESTURE.rotateSpeed * GESTURE.inertiaPerSecond;
       }
     };
     const onUp = (e: PointerEvent) => {
@@ -691,7 +885,7 @@
     const onContext = (e: MouseEvent) => {
       e.preventDefault();
       const now = performance.now();
-      if (longFired || now - lastCtx < 400) return; // touch long-press already handled
+      if (longFired || now - lastCtx < GESTURE.longTapGuardMs) return; // touch long-press already handled
       lastCtx = now;
       const pt = local(e);
       const n = hit(pt.x, pt.y);
@@ -699,7 +893,7 @@
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      zoom = Math.max(0.5, Math.min(3, zoom * Math.exp(-e.deltaY * 0.0015)));
+      zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * Math.exp(-e.deltaY * GESTURE.wheelSpeed)));
       focusAnim = null;
       touch();
     };
@@ -716,37 +910,37 @@
     let prevT = performance.now();
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.1, (now - prevT) / 1000);
+      const dt = Math.min(FRAME.maxDt, (now - prevT) / FRAME.maxStepMs);
       prevT = now;
       const interacting = pointers.size > 0 || selected !== null || focused !== null;
       let rotating = false;
       if (focusAnim && pointers.size === 0) {
-        const f = 1 - Math.exp(-dt * 5);
+        const f = 1 - Math.exp(-dt * FRAME.focusEase);
         yaw += (focusAnim.yaw - yaw) * f;
         pitch += (focusAnim.pitch - pitch) * f;
         zoom += (focusAnim.zoom - zoom) * f;
         rotating = true;
-        if (Math.abs(focusAnim.yaw - yaw) + Math.abs(focusAnim.pitch - pitch) + Math.abs(focusAnim.zoom - zoom) < 0.002) {
+        if (Math.abs(focusAnim.yaw - yaw) + Math.abs(focusAnim.pitch - pitch) + Math.abs(focusAnim.zoom - zoom) < FRAME.focusEpsilon) {
           focusAnim = null;
         }
       }
       if (!interacting) {
-        if (Math.abs(vYaw) > 0.01) {
+        if (Math.abs(vYaw) > FRAME.minSpin) {
           yaw += vYaw * dt;
-          vYaw *= Math.exp(-dt * 3);
+          vYaw *= Math.exp(-dt * FRAME.spinDamping);
           rotating = true;
-        } else if (!reduced && now - lastInteract > 1500) {
+        } else if (!reduced && now - lastInteract > FRAME.idleMs) {
           yaw += AUTO_ROTATE * dt;
           rotating = true;
         }
       }
       const settling = nodes.some(
         (n) =>
-          Math.abs(n.r - n.rTarget) > 0.02 ||
-          Math.abs(n.mute - (n.topic.rule?.mode === 'mute' ? 1 : 0)) > 0.01 ||
-          Math.abs(n.follow - (n.topic.rule?.mode === 'follow' ? 1 : 0)) > 0.01 ||
-          Math.abs(n.labelA - (n.full && shownLabels.has(n.topic.id) ? 1 : 0)) > 0.02 ||
-          Math.abs(n.dim - (focused ? n.dim : 1)) > 0.01
+          Math.abs(n.r - n.rTarget) > FRAME.radiusEpsilon ||
+          Math.abs(n.mute - (n.topic.rule?.mode === 'mute' ? 1 : 0)) > FRAME.stateEpsilon ||
+          Math.abs(n.follow - (n.topic.rule?.mode === 'follow' ? 1 : 0)) > FRAME.stateEpsilon ||
+          Math.abs(n.labelA - (n.full && shownLabels.has(n.topic.id) ? 1 : 0)) > FRAME.labelEpsilon ||
+          Math.abs(n.dim - (focused ? n.dim : 1)) > FRAME.stateEpsilon
       );
       if (!reduced || needsDraw || rotating || settling || interacting) {
         draw(now, dt);
@@ -866,7 +1060,7 @@
       {$t(atGroups() ? 'topics.groupsTitle' : 'topics.listTitle')}
     </button>
     {#if hiddenCount > 0}
-      <a class="hiddenbtn" href="/?hidden=1" title={$t('topics.hiddenTitle')}>
+      <a class="hiddenbtn" href="{resolve('/')}?hidden=1" title={$t('topics.hiddenTitle')}>
         {$t('topics.hiddenButton', { count: hiddenCount })}
       </a>
     {/if}
@@ -933,7 +1127,7 @@
           </span>
         {/if}
         <span class="statebadges">
-          {#each stateBadges(focused) as mode}
+          {#each stateBadges(focused) as mode (mode)}
             <b class="statebadge {mode}">
               {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
             </b>
@@ -954,7 +1148,7 @@
 
   {#if toast}<p class="toast" role="status">{toast}</p>{/if}
 
-  <a class="fab" href="/chat" aria-label={$t('topics.chatButton')} title={$t('topics.chatButton')}>
+  <a class="fab" href={resolve('/chat')} aria-label={$t('topics.chatButton')} title={$t('topics.chatButton')}>
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.6-.8L3 21l1.9-5.4A8.4 8.4 0 1 1 21 11.5z" />
@@ -973,7 +1167,7 @@
           <span class="rl">
             {tp.label}
             <span class="statebadges">
-              {#each stateBadges(tp) as mode}
+              {#each stateBadges(tp) as mode (mode)}
                 <b class="statebadge {mode}">
                   {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
                 </b>

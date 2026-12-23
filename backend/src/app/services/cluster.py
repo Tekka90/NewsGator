@@ -12,6 +12,7 @@ Centroids are recency-weighted running means (24h half-life, SPEC §5), stored i
 the vector store; every decision is logged for the threshold-tuning report (§5).
 """
 
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -32,7 +33,15 @@ from app.services import (
 )
 from app.services.vectorstore import cosine_similarity, get_vector_store
 
+logger = logging.getLogger(__name__)
+
 HALF_LIFE_HOURS = 24.0
+
+
+def _require_summary(article: Article) -> str:
+    if article.summary is None:
+        raise ValueError(f"article {article.id} has no summary")
+    return article.summary
 
 
 async def cluster_article(session: AsyncSession, article_id: int) -> None:
@@ -68,7 +77,7 @@ async def cluster_article(session: AsyncSession, article_id: int) -> None:
 
     # Candidates from the store, then exclude frozen stories + exact cosine re-rank
     ranked: list[tuple[Story, float]] = []
-    for story_id, _approx in await store.search_story_centroids(list(vec), limit=5):
+    for story_id, _approx in await store.search_story_centroids(list(vec.astype(float)), limit=5):
         story = await session.get(Story, story_id)
         if story is None or story.is_frozen:
             continue
@@ -125,6 +134,7 @@ async def _refresh_topic_state(session: AsyncSession, story_id: int) -> None:
             await topics.evaluate_story(session, story_id)
         await session.commit()
     except Exception as exc:
+        logger.exception("topic evaluation failed for story %s", story_id)
         await activity.emit(
             session,
             "topics",
@@ -139,9 +149,9 @@ async def _gray_zone_check(
     session: AsyncSession, story: Story, article: Article, similarity: float
 ) -> tuple[Story | None, str]:
     """LLM 'same event?' confirmation in the gray zone (SPEC §4)."""
-    assert article.summary is not None
+    summary = _require_summary(article)
     try:
-        system, user = prompts.pairwise_same_event(story.summary, article.summary)
+        system, user = prompts.pairwise_same_event(story.summary, summary)
         with llmtrace.context("pairwise", label=story.title, article_id=article.id):
             result, latency_ms = await llm_client.chat_json(system, user)
         usage.record(
@@ -188,13 +198,13 @@ async def _create_story(session: AsyncSession, article: Article, vec: np.ndarray
     made BEFORE any DB write so the flush below never holds SQLite's writer
     lock across an LLM request. Fall back to the article title on LLM failure.
     """
-    assert article.summary is not None
+    summary = _require_summary(article)
     headline: str | None = article.headline or None
     story_lang = article.language if article.language else settings.summary_language
     if headline is None:
         try:
             system, user = prompts.story_headline(
-                [article.summary],
+                [summary],
                 lang_code=story_lang,
                 media_kind=article.media_kind,
             )
@@ -225,7 +235,7 @@ async def _create_story(session: AsyncSession, article: Article, vec: np.ndarray
     # over the LLM summary for NEW stories (user decision — it is often editorial
     # content). Embeddings/clustering still used the LLM summary (invariant 2),
     # and the first merge with new facts rewrites the summary in SUMMARY_LANGUAGE.
-    story.summary = article.newsletter_intro or article.summary
+    story.summary = article.newsletter_intro or summary
     story.image_url = article.image_url
     session.add(StoryRevision(story_id=story.id, version=1, summary=story.summary))
     await get_vector_store(session).upsert_story_centroid(story.id, list(vec))
@@ -239,11 +249,11 @@ async def _attach_to_story(
     session: AsyncSession, story: Story, article: Article, vec: np.ndarray
 ) -> None:
     """Attach + novelty flow (SPEC §5): version bump ONLY on new facts."""
-    assert article.summary is not None
+    summary = _require_summary(article)
 
     has_new_facts = True
     try:
-        system, user = prompts.novelty_check(story.summary, article.summary)
+        system, user = prompts.novelty_check(story.summary, summary)
         with llmtrace.context("novelty", label=story.title, article_id=article.id):
             result, latency_ms = await llm_client.chat_json(system, user)
         usage.record(
@@ -264,7 +274,7 @@ async def _attach_to_story(
         try:
             story_lang = story.language or settings.summary_language
             system, user = prompts.merge_story_summary(
-                story.summary, article.summary, lang_code=story_lang
+                story.summary, summary, lang_code=story_lang
             )
             with llmtrace.context("merge", label=story.title, article_id=article.id):
                 merged, latency_ms = await llm_client.chat_json(system, user)

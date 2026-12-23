@@ -12,8 +12,11 @@ headers or persist cookies). Read-only — no LLM, no activity events.
 """
 
 import html as html_module
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from typing import Any
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -31,24 +34,22 @@ MEDIA_NS = "http://search.yahoo.com/mrss/"
 ATOM_NS = "http://www.w3.org/2005/Atom"
 
 
+@dataclass
 class FeedItem:
     """One story rendered as an RSS item."""
 
-    def __init__(
-        self,
-        story: Story,
-        link: str | None,
-        published_at: datetime | None,
-        updated_at: datetime,
-        title: str | None = None,
-        summary: str | None = None,
-    ) -> None:
-        self.story = story
-        self.link = link
-        self.published_at = published_at
-        self.updated_at = updated_at
-        self.title = title if title is not None else story.title
-        self.summary = summary if summary is not None else story.summary
+    story: Story
+    link: str | None
+    published_at: datetime | None
+    updated_at: datetime
+    title: str | None = None
+    summary: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.title is None:
+            self.title = self.story.title
+        if self.summary is None:
+            self.summary = self.story.summary
 
 
 def _rfc822(dt: datetime) -> str:
@@ -95,7 +96,7 @@ def render_rss(items: list[FeedItem], *, channel_title: str, self_url: str) -> s
             else item.updated_at
         ).isoformat()
         SubElement(el, "category").text = story.category
-        SubElement(el, "description").text = _summary_to_html(item.summary)
+        SubElement(el, "description").text = _summary_to_html(item.summary or "")
         if story.image_url:
             SubElement(
                 el,
@@ -108,15 +109,63 @@ def render_rss(items: list[FeedItem], *, channel_title: str, self_url: str) -> s
     )
 
 
+def _empty_feed(request: Request) -> Response:
+    xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
+    return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+
+
+def _primary_links(
+    article_rows: Sequence[Any],
+) -> tuple[dict[int, str], dict[int, datetime]]:
+    """Primary link per story = earliest published article (else any article)."""
+    primary: dict[int, str] = {}
+    first_published: dict[int, datetime] = {}
+    for story_id, url, published in article_rows:
+        if story_id is None:
+            continue
+        primary.setdefault(story_id, url)
+        if published is not None:
+            prev = first_published.get(story_id)
+            if prev is None or published < prev:
+                first_published[story_id] = published
+                primary[story_id] = url
+    return primary, first_published
+
+
+def _localized(
+    story: Story, user_lang: str, translations: dict[int, tuple[str, str, int]]
+) -> tuple[str, str]:
+    """Title and summary, from the cached translation when it matches the current version."""
+    story_lang = story.language or settings.summary_language
+    if user_lang != story_lang:
+        t = translations.get(story.id)
+        if t is not None and t[2] == story.version:
+            return t[0], t[1]
+    return story.title, story.summary
+
+
+class FeedFilters:
+    """Query parameters of /feed.xml."""
+
+    def __init__(
+        self,
+        category: str | None = None,
+        unread: bool = Query(default=False),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> None:
+        self.category = category
+        self.unread = unread
+        self.limit = limit
+
+
 @router.get("/feed.xml")
 async def story_feed(
     request: Request,
-    category: str | None = None,
-    unread: bool = Query(default=False),
-    limit: int = Query(default=100, ge=1, le=500),
+    filters: FeedFilters = Depends(),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    category, unread, limit = filters.category, filters.unread, filters.limit
     user_feed_ids = set(
         (
             await session.scalars(
@@ -125,8 +174,7 @@ async def story_feed(
         ).all()
     )
     if not user_feed_ids:
-        xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
-        return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+        return _empty_feed(request)
 
     user_story_ids = set(
         (
@@ -139,8 +187,7 @@ async def story_feed(
         ).all()
     )
     if not user_story_ids:
-        xml = render_rss([], channel_title="NewsGator — Stories", self_url=str(request.url))
-        return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+        return _empty_feed(request)
 
     stories = (
         await session.scalars(
@@ -170,17 +217,7 @@ async def story_feed(
             )
         )
     ).all()
-    primary: dict[int, str] = {}
-    first_published: dict[int, datetime] = {}
-    for story_id, url, published in article_rows:
-        if story_id is None:
-            continue
-        primary.setdefault(story_id, url)
-        if published is not None:
-            prev = first_published.get(story_id)
-            if prev is None or published < prev:
-                first_published[story_id] = published
-                primary[story_id] = url
+    primary, first_published = _primary_links(article_rows)
 
     # Date the current version was created — surfaced as atom:updated so a
     # version bump (real content change) marks the item updated without
@@ -209,13 +246,7 @@ async def story_feed(
             continue
         if category and story.category != category:
             continue
-        title = story.title
-        summary = story.summary
-        story_lang = story.language or settings.summary_language
-        if user_lang != story_lang:
-            t = translations.get(story.id)
-            if t is not None and t[2] == story.version:
-                title, summary = t[0], t[1]
+        title, summary = _localized(story, user_lang, translations)
         items.append(
             FeedItem(
                 story=story,

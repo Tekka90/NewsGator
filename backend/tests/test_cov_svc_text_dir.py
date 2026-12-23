@@ -130,7 +130,7 @@ def _fast_directory(monkeypatch) -> list[float]:
         sleeps.append(s)
 
     monkeypatch.setattr(feed_directory.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(feed_directory, "_next_slot", 0.0)
+    monkeypatch.setattr(feed_directory._slot_state, "next_slot", 0.0)
     yield sleeps
     feed_directory.clear_cache()
 
@@ -279,7 +279,7 @@ async def test_fetch_error_handling_and_negative_cache(monkeypatch) -> None:
 async def test_wait_for_slot_spaces_requests(monkeypatch, _fast_directory) -> None:
     clock = {"t": 100.0}
     monkeypatch.setattr(feed_directory.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(feed_directory, "_next_slot", 0.0)
+    monkeypatch.setattr(feed_directory._slot_state, "next_slot", 0.0)
     await feed_directory._wait_for_slot()  # first one is immediate
     assert _fast_directory == []
     await feed_directory._wait_for_slot()  # same instant: wait one spacing

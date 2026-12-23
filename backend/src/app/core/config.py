@@ -8,6 +8,8 @@ table and the admin GUI (see app.services.settings).
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_SIGNING_KEY = "change-me-in-production"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="", env_file=".env", extra="ignore")
@@ -29,7 +31,7 @@ class Settings(BaseSettings):
 
     # Core
     database_url: str = "sqlite+aiosqlite:///./newsgator.db"
-    secret_key: str = "change-me-in-production"  # session signing
+    secret_key: str = DEFAULT_SIGNING_KEY  # session signing
     environment: str = "dev"
 
     # LLM (external OpenAI-compatible server — never served by this project)

@@ -1,4 +1,3 @@
-// @ts-nocheck — runs under node:test (no @types/node in this project); excluded from svelte-check this way
 // Run with `npm test` (node:test + native TypeScript stripping — no extra dependency).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

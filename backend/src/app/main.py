@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.engine import Connection
 
 from app.api import activity as activity_api
 from app.api import (
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 loop = asyncio.get_event_loop()
                 tasks = asyncio.all_tasks(loop)
             except Exception:
+                logger.debug("no current event loop for task dump", exc_info=True)
                 tasks = asyncio.all_tasks()
             logger.warning("=== SIGUSR1: %d asyncio tasks ===", len(tasks))
             for t in tasks:
@@ -318,11 +320,10 @@ _LEGACY_STAMPS: list[tuple[list[tuple[str, str]], str]] = [
 ]
 
 
-def _db_state_sync(conn: object) -> tuple[str | None, bool]:
+def _db_state_sync(conn: Connection) -> tuple[str | None, bool]:
     """(current alembic revision, has user table) — sync, inside the engine."""
     import sqlalchemy as sa
 
-    assert isinstance(conn, sa.engine.Connection)
     inspector = sa.inspect(conn)
     tables = set(inspector.get_table_names())
     current: str | None = None
@@ -332,11 +333,10 @@ def _db_state_sync(conn: object) -> tuple[str | None, bool]:
     return current, "user" in tables
 
 
-def _legacy_stamp_revision(conn: object) -> str:
+def _legacy_stamp_revision(conn: Connection) -> str:
     """Newest revision whose schema markers are all present (legacy create_all DB)."""
     import sqlalchemy as sa
 
-    assert isinstance(conn, sa.engine.Connection)
     for markers, rev in _LEGACY_STAMPS:
         if all(
             col in {str(r[1]) for r in conn.execute(sa.text(f"PRAGMA table_info({tbl})"))}
@@ -417,7 +417,9 @@ def _create_vec_tables_sync(database_url: str) -> None:
         conn.close()
     except Exception as exc:
         logging.getLogger(__name__).warning(
-            "sqlite-vec unavailable, vector store falls back to in-memory: %s", exc
+            "sqlite-vec unavailable, vector store falls back to in-memory: %s",
+            exc,
+            exc_info=True,
         )
 
 
@@ -458,7 +460,9 @@ async def _ensure_schema_and_seed() -> None:
         try:
             await init_vector_store(session)
         except Exception as exc:
-            logger.warning("Vector store init failed (%s) — in-memory fallback", exc)
+            logger.warning(
+                "Vector store init failed (%s) — in-memory fallback", exc, exc_info=True
+            )
         break
 
 

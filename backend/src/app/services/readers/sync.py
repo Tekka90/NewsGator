@@ -435,6 +435,7 @@ async def sync_story_read_state_outbound(
                 account.id,
                 story_id,
                 exc,
+                exc_info=True,
             )
 
     return pushed_count
@@ -454,5 +455,7 @@ async def poll_all_reader_accounts() -> None:
             try:
                 await poll_reader_account(session, account)
             except Exception as exc:
-                logger.warning("Error polling reader account %s: %s", account.id, exc)
+                logger.warning(
+                    "Error polling reader account %s: %s", account.id, exc, exc_info=True
+                )
         break

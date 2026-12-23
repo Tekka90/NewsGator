@@ -18,8 +18,7 @@ cd "$ROOT/backend"
 PY=".venv/bin/python"
 [[ -x "$PY" ]] || { echo "backend/.venv missing: create it and install requirements first" >&2; exit 1; }
 
-step "ruff"
-.venv/bin/ruff check src tests
+# ruff runs inside scripts/quality.py (ratcheted: no new finding allowed)
 step "mypy"
 .venv/bin/mypy src
 step "pytest (unit + end-to-end pipeline, coverage gate)"
@@ -37,5 +36,8 @@ if [[ $BUILD -eq 1 ]]; then
   step "frontend build"
   npm run --silent build
 fi
+
+step "quality gate (ratcheted baseline; tests already ran above)"
+python3 "$ROOT/scripts/quality.py" --fast
 
 printf '\n\033[1;32mAll checks passed.\033[0m\n'

@@ -9,6 +9,7 @@ Clustering (the `clustered` stage) lands in Milestone 4; articles park in
 """
 
 import asyncio
+import contextlib
 import logging
 import time
 
@@ -35,8 +36,12 @@ logger = logging.getLogger(__name__)
 
 _queue: asyncio.Queue[int] = asyncio.Queue()
 _queued_ids: set[int] = set()
-_worker_task: asyncio.Task[None] | None = None
-_in_flight = 0  # articles dequeued and currently being processed by the worker
+class _WorkerState:
+    task: asyncio.Task[None] | None = None
+    in_flight = 0  # articles dequeued and currently being processed by the worker
+
+
+_state = _WorkerState()
 
 
 def queue_depth() -> int:
@@ -45,7 +50,7 @@ def queue_depth() -> int:
     Counts queued articles *plus* the one being processed — once the worker
     dequeues an article, qsize() alone reads 0 even though the LLM is busy.
     """
-    return _queue.qsize() + _in_flight
+    return _queue.qsize() + _state.in_flight
 
 
 def enqueue_article(article_id: int) -> None:
@@ -57,24 +62,19 @@ def enqueue_article(article_id: int) -> None:
 
 
 def start_worker() -> None:
-    global _worker_task
-    if _worker_task is None or _worker_task.done():
-        _worker_task = asyncio.create_task(_run_worker())
+    if _state.task is None or _state.task.done():
+        _state.task = asyncio.create_task(_run_worker())
 
 
 async def stop_worker() -> None:
-    global _worker_task
-    if _worker_task and not _worker_task.done():
-        _worker_task.cancel()
-        try:
-            await _worker_task
-        except asyncio.CancelledError:
-            pass
-    _worker_task = None
+    if _state.task and not _state.task.done():
+        _state.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _state.task
+    _state.task = None
 
 
 async def _run_worker() -> None:
-    global _in_flight
     while True:
         await llm_client.wait_until_resumed()
         article_id = await _queue.get()
@@ -84,7 +84,7 @@ async def _run_worker() -> None:
             _queue.put_nowait(article_id)
             continue
         _queued_ids.discard(article_id)
-        _in_flight += 1
+        _state.in_flight += 1
         activity.broadcast_queue(queue_depth())
         try:
             async for session in get_session():
@@ -111,6 +111,7 @@ async def _run_worker() -> None:
                 await session.commit()
                 break
         except Exception as exc:
+            logger.exception("article %s processing failed", article_id)
             async for session in get_session():
                 await activity.emit(
                     session,
@@ -122,7 +123,7 @@ async def _run_worker() -> None:
                 await session.commit()
                 break
         finally:
-            _in_flight -= 1
+            _state.in_flight -= 1
             _queue.task_done()
             activity.broadcast_queue(queue_depth())
 

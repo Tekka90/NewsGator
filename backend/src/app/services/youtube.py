@@ -21,11 +21,14 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from enum import StrEnum
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import anyio
 import httpx
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,7 @@ _YOUTUBE_HOSTS = {
 }
 _SHORT_HOST = "youtu.be"
 _VIDEO_PATH_PREFIXES = ("shorts", "live", "embed", "v")
+_ID_PATH_SEGMENTS = 2  # "<prefix>/<id>" URL paths
 
 # Player recipe (innertube ANDROID client — same as youtube-transcript-api)
 INNERTUBE_CLIENT_NAME = "ANDROID"
@@ -118,7 +122,7 @@ def parse_video_id(url: str) -> str | None:
     elif segments and segments[0] == "watch":
         values = parse_qs(parsed.query).get("v")
         candidate = values[0] if values else None
-    elif len(segments) >= 2 and segments[0] in _VIDEO_PATH_PREFIXES:
+    elif len(segments) >= _ID_PATH_SEGMENTS and segments[0] in _VIDEO_PATH_PREFIXES:
         candidate = segments[1]
     if candidate and _VIDEO_ID_RE.match(candidate):
         return candidate
@@ -227,15 +231,16 @@ async def _retrying(call: Any, *args: Any) -> Any:
             last = YouTubeError(ErrorCode.NETWORK, f"{type(exc).__name__}: {exc}"[:200])
         else:
             status = result[0] if isinstance(result, tuple) else 200
-            if status == 429:
+            if status == HTTPStatus.TOO_MANY_REQUESTS:
                 last = YouTubeError(ErrorCode.BLOCKED, "HTTP 429 (too many requests)")
-            elif status >= 500:
+            elif status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 last = YouTubeError(ErrorCode.NETWORK, f"HTTP {status}")
             else:
                 return result
         if attempt < len(RETRY_DELAYS_S):
             await asyncio.sleep(RETRY_DELAYS_S[attempt])
-    assert last is not None
+    if last is None:
+        raise RuntimeError("retry loop ended without a result or an error")
     raise last
 
 
@@ -409,7 +414,7 @@ _BOT_MARKERS = ("not a bot", "unusual traffic", "automated queries")
 
 async def _innertube_key(video_id: str) -> str:
     status, page = await _retrying(_get_text, f"https://www.youtube.com/watch?v={video_id}")
-    if status != 200:
+    if status != HTTPStatus.OK:
         raise YouTubeError(ErrorCode.NETWORK, f"watch page HTTP {status}")
     if "consent.youtube.com" in page[:2000] or "g-recaptcha" in page:
         raise YouTubeError(ErrorCode.BLOCKED, "consent or captcha page")
@@ -440,7 +445,7 @@ async def fetch_player_info(video_id: str) -> PlayerInfo:
         payload,
         headers,
     )
-    if status != 200 or not data:
+    if status != HTTPStatus.OK or not data:
         raise YouTubeError(ErrorCode.NETWORK, f"player HTTP {status}")
     info = parse_player_response(video_id, data)
     reason = info.playability_reason.lower()
@@ -457,7 +462,7 @@ async def is_short(video_id: str, length_seconds: int = 0) -> bool:
         status = await _retrying(_head_status, f"https://www.youtube.com/shorts/{video_id}")
     except (YouTubeError, httpx.HTTPError):
         return False  # probe failure is non-fatal: treat as a normal video
-    return bool(status == 200)
+    return bool(status == HTTPStatus.OK)
 
 
 # --- transcript -----------------------------------------------------------------------
@@ -483,8 +488,8 @@ def _is_cue(text: str) -> bool:
 def parse_caption_xml(xml_text: str) -> list[Segment]:
     """Segments from a caption document: `<transcript><text start dur>` or srv3 `<timedtext>`."""
     try:
-        root = ET.fromstring(xml_text.strip())
-    except ET.ParseError as exc:
+        root = SafeET.fromstring(xml_text.strip())
+    except (ET.ParseError, DefusedXmlException) as exc:
         raise YouTubeError(ErrorCode.PARSE_FAILED, f"caption XML: {exc}") from exc
     segments: list[Segment] = []
     for el in root.iter("text"):
@@ -550,7 +555,7 @@ async def _download_segments(info: PlayerInfo, track: CaptionTrack) -> list[Segm
     url = track.base_url
     try:
         status, body = await _retrying(_get_text, url, {"User-Agent": ANDROID_USER_AGENT})
-        if status == 200 and body.strip():
+        if status == HTTPStatus.OK and body.strip():
             segments = parse_caption_xml(body)
             if segments:
                 return segments
@@ -579,6 +584,17 @@ class VideoResult:
     reason: str = ""
 
 
+def _early_verdict_result(verdict: Verdict, info: PlayerInfo) -> VideoResult | None:
+    if verdict is Verdict.UPCOMING:
+        return VideoResult(Outcome.UPCOMING, info, reason="premiere or live stream not started")
+    if verdict is Verdict.LIVE:
+        return VideoResult(Outcome.LIVE, info, reason="live stream in progress")
+    if verdict is Verdict.UNPLAYABLE:
+        reason = f"{info.playability_status}: {info.playability_reason}".strip(": ")
+        return VideoResult(Outcome.UNPLAYABLE, info, reason=reason[:300])
+    return None
+
+
 async def fetch_video(video_id: str, *, allow_short: bool = False) -> VideoResult:
     """Player info + filtering + transcript for one video.
 
@@ -591,13 +607,9 @@ async def fetch_video(video_id: str, *, allow_short: bool = False) -> VideoResul
     """
     info = await fetch_player_info(video_id)
     verdict = decide(info)
-    if verdict is Verdict.UPCOMING:
-        return VideoResult(Outcome.UPCOMING, info, reason="premiere or live stream not started")
-    if verdict is Verdict.LIVE:
-        return VideoResult(Outcome.LIVE, info, reason="live stream in progress")
-    if verdict is Verdict.UNPLAYABLE:
-        reason = f"{info.playability_status}: {info.playability_reason}".strip(": ")
-        return VideoResult(Outcome.UNPLAYABLE, info, reason=reason[:300])
+    early = _early_verdict_result(verdict, info)
+    if early is not None:
+        return early
     if not allow_short and (
         verdict is Verdict.SHORT or await is_short(video_id, info.length_seconds)
     ):
@@ -644,7 +656,7 @@ async def fetch_oembed(canonical: str) -> OEmbed | None:
     url = f"https://www.youtube.com/oembed?url={canonical}&format=json"
     try:
         status, body = await _get_text(url, {"User-Agent": WEB_USER_AGENT})  # single attempt
-        if status != 200:
+        if status != HTTPStatus.OK:
             return None
         data = json.loads(body)
         title = str(data.get("title") or "").strip()
@@ -729,12 +741,17 @@ async def resolve_channel(raw: str) -> Channel:
     segments = [
         s for s in urlparse(value if "://" in value else f"https://{value}").path.split("/") if s
     ]
-    if len(segments) >= 2 and segments[0] == "channel" and _CHANNEL_ID_RE.match(segments[1]):
+    is_channel_path = (
+        len(segments) >= _ID_PATH_SEGMENTS
+        and segments[0] == "channel"
+        and _CHANNEL_ID_RE.match(segments[1])
+    )
+    if is_channel_path:
         return Channel(segments[1])
     status, page = await _retrying(_get_text, _channel_url_for_input(value))
-    if status == 404:
+    if status == HTTPStatus.NOT_FOUND:
         raise YouTubeError(ErrorCode.UNAVAILABLE, "channel not found")
-    if status != 200:
+    if status != HTTPStatus.OK:
         raise YouTubeError(ErrorCode.NETWORK, f"channel page HTTP {status}")
     channel = parse_channel_page(page)
     if channel is None:

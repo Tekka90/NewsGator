@@ -23,7 +23,7 @@ from app.services import llm_client, translation
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(translation, "_queue", asyncio.Queue())
-    monkeypatch.setattr(translation, "_worker_task", None)
+    monkeypatch.setattr(translation._state, "task", None)
     monkeypatch.setattr(settings, "summary_language", "en")
 
 
@@ -251,12 +251,12 @@ async def test_worker_translates_explicit_and_derived_languages(db_session, monk
     translation.enqueue_story_translation(cached_id)  # already current -> no LLM call
     translation.enqueue_story_translation(fresh_id, ["de", "en", ""])  # explicit; en filtered
     translation.start_translation_worker()
-    first = translation._worker_task
+    first = translation._state.task
     translation.start_translation_worker()
-    assert translation._worker_task is first  # idempotent while running
+    assert translation._state.task is first  # idempotent while running
     await asyncio.wait_for(translation._queue.join(), 10)
     await translation.stop_translation_worker()
-    assert translation._worker_task is None
+    assert translation._state.task is None
 
     langs = [c[2] for c in calls]
     assert langs == [translation.language_name("fr"), translation.language_name("de")]
