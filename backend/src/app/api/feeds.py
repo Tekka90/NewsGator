@@ -39,7 +39,7 @@ from app.models import (
 )
 from app.services import activity, discovery, saved_links, youtube
 from app.services.ingest import parse_opml, poll_feed, poll_feeds_background, render_opml
-from app.services.vectorstore import get_vector_store
+from app.services.vectorstore import VectorStore, get_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -343,6 +343,7 @@ async def create_feed(
         try:
             title = await anyio.to_thread.run_sync(_fetch_feed_title, url)
         except Exception:
+            logger.debug("feed title fetch failed for %s", url, exc_info=True)
             title = ""  # ingestion will retry; title stays editable
     feed = Feed(
         url=url,
@@ -389,6 +390,75 @@ async def update_feed(
     return FeedOut.model_validate(feed)
 
 
+async def _purge_empty_stories(
+    session: AsyncSession, store: VectorStore, story_ids: list[int]
+) -> list[int]:
+    """Delete the stories left without any article (like retention does); return their ids."""
+    empty_story_ids: list[int] = []
+    for story_id in story_ids:
+        rem = await session.scalar(
+            select(func.count()).select_from(Article).where(Article.story_id == story_id)
+        )
+        if not rem:
+            empty_story_ids.append(story_id)
+    for story_id in empty_story_ids:
+        await store.delete_story(story_id)
+    if empty_story_ids:
+        await session.execute(
+            delete(StoryRevision).where(StoryRevision.story_id.in_(empty_story_ids))
+        )
+        await session.execute(
+            delete(StoryState).where(StoryState.story_id.in_(empty_story_ids))
+        )
+        await session.execute(
+            delete(ListenPosition).where(ListenPosition.story_id.in_(empty_story_ids))
+        )
+        await session.execute(
+            delete(StoryTranslation).where(StoryTranslation.story_id.in_(empty_story_ids))
+        )
+        await session.execute(delete(Story).where(Story.id.in_(empty_story_ids)))
+    return empty_story_ids
+
+
+async def _purge_feed(session: AsyncSession, feed_id: int) -> tuple[list[int], list[int]]:
+    """Cascade-delete a feed nobody follows; return (deleted article ids, deleted story ids)."""
+    # Bulk cascade by hand: the ORM relationship has no delete cascade, and
+    # session.delete(feed) would try to lazy-load feed.articles at flush time
+    # (fails under AsyncSession) to null out their NOT NULL feed_id.
+    store = get_vector_store(session)
+    article_ids = (
+        await session.scalars(select(Article.id).where(Article.feed_id == feed_id))
+    ).all()
+    story_ids: list[int] = [
+        sid
+        for sid in (
+            await session.scalars(
+                select(Article.story_id)
+                .where(Article.feed_id == feed_id, Article.story_id.is_not(None))
+                .distinct()
+            )
+        ).all()
+        if sid is not None
+    ]
+    for article_id in article_ids:
+        await store.delete_article(article_id)
+    if article_ids:
+        await session.execute(
+            delete(ClusterDecision).where(ClusterDecision.article_id.in_(article_ids))
+        )
+        await session.execute(
+            delete(OverridePair).where(OverridePair.article_id.in_(article_ids))
+        )
+        await session.execute(
+            delete(ArticleTranslation).where(ArticleTranslation.article_id.in_(article_ids))
+        )
+        await session.execute(delete(Article).where(Article.id.in_(article_ids)))
+    await session.execute(delete(Feed).where(Feed.id == feed_id))
+    # Stories left without any article become ghosts — purge them like retention does.
+    empty_story_ids = await _purge_empty_stories(session, store, story_ids)
+    return list(article_ids), empty_story_ids
+
+
 @router.delete("/{feed_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_feed(
     feed_id: int,
@@ -410,62 +480,7 @@ async def delete_feed(
         select(func.count()).select_from(UserFeed).where(UserFeed.feed_id == feed_id)
     )
     if remaining == 0:
-        # Bulk cascade by hand: the ORM relationship has no delete cascade, and
-        # session.delete(feed) would try to lazy-load feed.articles at flush time
-        # (fails under AsyncSession) to null out their NOT NULL feed_id.
-        store = get_vector_store(session)
-        article_ids = (
-            await session.scalars(select(Article.id).where(Article.feed_id == feed_id))
-        ).all()
-        story_ids: list[int] = [
-            sid
-            for sid in (
-                await session.scalars(
-                    select(Article.story_id)
-                    .where(Article.feed_id == feed_id, Article.story_id.is_not(None))
-                    .distinct()
-                )
-            ).all()
-            if sid is not None
-        ]
-        for article_id in article_ids:
-            await store.delete_article(article_id)
-        if article_ids:
-            await session.execute(
-                delete(ClusterDecision).where(ClusterDecision.article_id.in_(article_ids))
-            )
-            await session.execute(
-                delete(OverridePair).where(OverridePair.article_id.in_(article_ids))
-            )
-            await session.execute(
-                delete(ArticleTranslation).where(ArticleTranslation.article_id.in_(article_ids))
-            )
-            await session.execute(delete(Article).where(Article.id.in_(article_ids)))
-        await session.execute(delete(Feed).where(Feed.id == feed_id))
-        # Stories left without any article become ghosts — purge them like retention does.
-        empty_story_ids: list[int] = []
-        for story_id in story_ids:
-            rem = await session.scalar(
-                select(func.count()).select_from(Article).where(Article.story_id == story_id)
-            )
-            if not rem:
-                empty_story_ids.append(story_id)
-        for story_id in empty_story_ids:
-            await store.delete_story(story_id)
-        if empty_story_ids:
-            await session.execute(
-                delete(StoryRevision).where(StoryRevision.story_id.in_(empty_story_ids))
-            )
-            await session.execute(
-                delete(StoryState).where(StoryState.story_id.in_(empty_story_ids))
-            )
-            await session.execute(
-                delete(ListenPosition).where(ListenPosition.story_id.in_(empty_story_ids))
-            )
-            await session.execute(
-                delete(StoryTranslation).where(StoryTranslation.story_id.in_(empty_story_ids))
-            )
-            await session.execute(delete(Story).where(Story.id.in_(empty_story_ids)))
+        article_ids, empty_story_ids = await _purge_feed(session, feed_id)
         await activity.emit(
             session,
             "feeds",
@@ -568,6 +583,7 @@ async def import_opml(
     try:
         entries = await anyio.to_thread.run_sync(parse_opml, content)
     except Exception:
+        logger.debug("OPML parsing failed", exc_info=True)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not a valid OPML file") from None
 
     added, skipped, invalid = await _subscribe_entries(session, user, entries)
@@ -603,6 +619,7 @@ async def import_subscriptions(
             rows = youtube.parse_takeout_csv(content)
             entries, invalid_rows = rows.feeds, rows.invalid
     except Exception:
+        logger.debug("subscriptions import parsing failed", exc_info=True)
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "Not a valid subscriptions.csv or OPML file"
         ) from None

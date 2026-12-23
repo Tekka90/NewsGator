@@ -30,22 +30,25 @@ const placeholders = (m) => {
 };
 
 const en = load('en');
+function checkEntry(loc, k, v, forms) {
+  const texts = typeof v === 'string' ? [v] : Object.values(v);
+  if (texts.some((t) => typeof t !== 'string' || !t.trim())) bad.push(`${loc}: empty ${k}`);
+  if (typeof v !== typeof en[k]) bad.push(`${loc}: plural/string shape differs for ${k}`);
+  else if (typeof v === 'object') {
+    if (!('other' in v)) bad.push(`${loc}: ${k} has no "other" form`);
+    for (const f of Object.keys(v)) if (!forms.has(f)) bad.push(`${loc}: ${k} bad form ${f}`);
+  }
+  if (placeholders(v).join() !== placeholders(en[k]).join())
+    bad.push(`${loc}: placeholders differ for ${k}`);
+}
+
 for (const loc of LOCALES.filter((l) => l !== 'en')) {
   const cat = load(loc);
   for (const k of Object.keys(en)) if (!(k in cat)) bad.push(`${loc}: missing ${k}`);
   for (const k of Object.keys(cat)) if (!(k in en)) bad.push(`${loc}: extra ${k}`);
   const forms = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
   for (const [k, v] of Object.entries(cat)) {
-    if (!(k in en)) continue;
-    const texts = typeof v === 'string' ? [v] : Object.values(v);
-    if (texts.some((t) => typeof t !== 'string' || !t.trim())) bad.push(`${loc}: empty ${k}`);
-    if (typeof v !== typeof en[k]) bad.push(`${loc}: plural/string shape differs for ${k}`);
-    else if (typeof v === 'object') {
-      if (!('other' in v)) bad.push(`${loc}: ${k} has no "other" form`);
-      for (const f of Object.keys(v)) if (!forms.has(f)) bad.push(`${loc}: ${k} bad form ${f}`);
-    }
-    if (placeholders(v).join() !== placeholders(en[k]).join())
-      bad.push(`${loc}: placeholders differ for ${k}`);
+    if (k in en) checkEntry(loc, k, v, forms);
   }
 }
 for (const [k, v] of Object.entries(en)) {

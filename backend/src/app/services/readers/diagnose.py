@@ -1,9 +1,13 @@
 """Explain a failed reader login: probe likely endpoints and fingerprint the service."""
 
+import logging
 from dataclasses import dataclass
+from http import HTTPStatus
 from urllib.parse import urlparse
 
 from app.services.readers import greader
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -58,8 +62,9 @@ async def _probe(base: str, username: str, password: str) -> str:
             request_timeout=8.0,
         )
     except Exception:  # an unreachable candidate is simply not the endpoint
+        logger.debug("reader endpoint probe failed: %s", base, exc_info=True)
         return "absent"
-    if 200 <= status < 300 and b"Auth=" in content:
+    if HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES and b"Auth=" in content:
         return "works"
     return "refuses" if status in (401, 403) else "absent"
 
@@ -73,6 +78,7 @@ async def detect_service(entered: str) -> str | None:
             "GET", f"{parsed.scheme}://{parsed.netloc}/", request_timeout=8.0
         )
     except Exception:  # fingerprinting is best effort
+        logger.debug("reader service fingerprint failed", exc_info=True)
         return None
     del status
     haystack = (

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { api, faviconUrl, feedHost } from '#lib/api';
   import type { Feed } from '#lib/types';
@@ -221,7 +222,7 @@
       {#if feed.story_count > 0}
         <a
           class="badge counts"
-          href="/?feed={feed.id}"
+          href="{resolve('/')}?feed={feed.id}"
           title={$t('feeds.counts_title')}
         >
           {$t('feeds.story_count', { count: feed.story_count })}{#if feed.unread_story_count > 0}

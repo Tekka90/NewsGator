@@ -100,6 +100,8 @@ _PAIRS = [
 ]
 
 _BOOLEAN = TypeAdapter(bool)
+_KEY_HINT_LEN = 4
+_HTTP_OK = 200
 _STARTUP_VALUES = {key: getattr(env_settings, key) for key in OVERRIDABLE}
 
 
@@ -220,7 +222,7 @@ async def test_llm(session: AsyncSession = Depends(get_session)) -> dict[str, ob
     result["embed_model"] = env_settings.embed_model
     # Debuggability: report which key is in effect without leaking it
     key = env_settings.llm_api_key
-    result["api_key_hint"] = f"…{key[-4:]}" if key and len(key) > 4 else "(short/empty)"
+    result["api_key_hint"] = f"…{key[-4:]}" if key and len(key) > _KEY_HINT_LEN else "(short/empty)"
     return result
 
 
@@ -253,7 +255,7 @@ async def test_qdrant(session: AsyncSession = Depends(get_session)) -> dict[str,
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(f"{url}/version", headers=headers)
-        if resp.status_code != 200:
+        if resp.status_code != _HTTP_OK:
             return {
                 "ok": False,
                 "errors": [f"HTTP {resp.status_code}: {resp.text[:120]}"],
@@ -285,7 +287,7 @@ async def test_readeck(session: AsyncSession = Depends(get_session)) -> dict[str
                 f"{url}/api/profile",
                 headers={"Authorization": f"Bearer {env_settings.readeck_token}"},
             )
-        if resp.status_code != 200:
+        if resp.status_code != _HTTP_OK:
             return {"ok": False, "errors": [f"HTTP {resp.status_code}"], "url": url}
         profile = resp.json()
         user = profile.get("user", {}).get("username", "?")

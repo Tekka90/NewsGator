@@ -22,3 +22,6 @@ deploy*.sh
 
 backup-weblocal.sh
 showlogs-weblocal.sh
+
+.coverage
+.coverage.*

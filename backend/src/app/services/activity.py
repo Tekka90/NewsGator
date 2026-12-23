@@ -6,6 +6,7 @@ ACTIVITY_LOG (ring buffer, capped) and broadcast live to SSE subscribers
 """
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -33,10 +34,9 @@ def unsubscribe(q: asyncio.Queue[dict[str, Any]]) -> None:
 def broadcast(payload: dict[str, Any]) -> None:
     """Push a raw payload to SSE subscribers (never blocks the pipeline)."""
     for q in list(_subscribers):
-        try:
+        # slow consumer drops events rather than blocking the pipeline
+        with contextlib.suppress(asyncio.QueueFull):
             q.put_nowait(payload)
-        except asyncio.QueueFull:
-            pass  # slow consumer drops events rather than blocking the pipeline
 
 
 def broadcast_queue(depth: int) -> None:

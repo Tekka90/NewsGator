@@ -14,12 +14,14 @@ Feeds the user already follows and duplicates are never returned.
 import asyncio
 import calendar
 import concurrent.futures
+import logging
 import math
 import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from http import HTTPStatus
+from typing import Any, TypedDict, Unpack
 from urllib.parse import urljoin, urlparse
 
 import anyio
@@ -32,6 +34,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.services import activity, feed_directory, llm_client, llmtrace, prompts, usage, youtube
+
+logger = logging.getLogger(__name__)
+
+MIN_TITLE_PART_LEN = 3
+MAX_TITLE_PREFIX_LEN = 35
+FULL_TEXT_MIN_AVG_CHARS = 800
+FEED_AND_SITE_URLS = 2
+MIN_LANG_DETECT_CHARS = 20
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -53,7 +63,7 @@ async def _search_feedsearch(domain_or_url: str) -> list[str]:
             timeout=3.5,
         ) as client:
             resp = await client.get(f"https://feedsearch.dev/api/v1/search?url={clean}")
-            if resp.status_code == 200:
+            if resp.status_code == HTTPStatus.OK:
                 data = resp.json()
                 if isinstance(data, list):
                     return [
@@ -62,7 +72,7 @@ async def _search_feedsearch(domain_or_url: str) -> list[str]:
                         if isinstance(f, dict) and isinstance(f.get("url"), str)
                     ]
     except Exception:
-        pass
+        logger.debug("feedsearch lookup failed for %s", clean, exc_info=True)
     return []
 
 
@@ -71,11 +81,12 @@ def _clean_feed_title(raw: str) -> str:
     trimmed = raw.strip()
     if " | " in trimmed:
         parts = trimmed.split(" | ")
-        if len(parts[-1].strip()) < len(parts[0].strip()) and len(parts[-1].strip()) >= 3:
+        last_len = len(parts[-1].strip())
+        if last_len < len(parts[0].strip()) and last_len >= MIN_TITLE_PART_LEN:
             return parts[-1].strip()
     if " : " in trimmed:
         prefix = trimmed.split(" : ")[0].strip()
-        if 3 <= len(prefix) <= 35:
+        if MIN_TITLE_PART_LEN <= len(prefix) <= MAX_TITLE_PREFIX_LEN:
             return prefix
     return trimmed
 
@@ -102,15 +113,80 @@ def _check_html_paywall(html_text: str) -> bool:
     )
 
 
+def _is_search_host(netloc: str) -> bool:
+    return any(
+        x in netloc.lower() for x in ("google.", "duckduckgo.", "bing.", "yahoo.", "youtube.")
+    )
+
+
+def _link_declares_paywall(link_url: str) -> bool:
+    try:
+        with httpx.Client(
+            headers={"User-Agent": USER_AGENT},
+            follow_redirects=True,
+            timeout=3.0,
+        ) as client:
+            resp = client.get(link_url)
+            return resp.status_code == HTTPStatus.OK and _check_html_paywall(resp.text)
+    except Exception:
+        logger.debug("paywall probe failed for %s", link_url, exc_info=True)
+        return False
+
+
+def _any_link_declares_paywall(sample_links: list[str]) -> bool:
+    valid_links = [
+        link for link in sample_links[:5] if isinstance(link, str) and link.startswith("http")
+    ]
+    if not valid_links:
+        return False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(valid_links), 5)) as executor:
+        futures = [executor.submit(_link_declares_paywall, link) for link in valid_links]
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                if future.result():
+                    return True
+            except Exception:
+                logger.debug("paywall probe future failed", exc_info=True)
+    return False
+
+
+def _entry_body_length(entry: Any, description: str) -> int:
+    content_list = entry.get("content", [])
+    body_len = 0
+    if content_list and isinstance(content_list, list):
+        body_len = max(len(c.get("value", "")) for c in content_list if isinstance(c, dict))
+    if not body_len and description:
+        body_len = len(description)
+    return body_len
+
+
+def _scan_entries(entries: list[Any], has_paywall_marker: bool) -> tuple[bool, list[int]]:
+    content_lengths: list[int] = []
+    for e in entries[:5]:
+        e_title = e.get("title", "")
+        e_desc = e.get("description", "") or e.get("summary", "")
+        if _detect_paywall_markers(e_title) or _detect_paywall_markers(e_desc):
+            has_paywall_marker = True
+        body_len = _entry_body_length(e, e_desc)
+        if body_len > 0:
+            content_lengths.append(body_len)
+    return has_paywall_marker, content_lengths
+
+
+def _access_level(has_paywall_marker: bool, content_lengths: list[int]) -> str:
+    if has_paywall_marker:
+        return "paywalled"
+    avg_length = sum(content_lengths) / len(content_lengths) if content_lengths else 0
+    has_full_text = bool(content_lengths) and avg_length >= FULL_TEXT_MIN_AVG_CHARS
+    return "free_full" if has_full_text else "free_excerpt"
+
+
 def _parse_feed_sync(url: str, html_paywalled: bool = False) -> dict[str, Any] | None:
     """Blocking feedparser validation called via anyio.to_thread."""
     try:
         parsed_u = urlparse(url)
         # youtube. stays blocked as a search-result host; only a channel's own RSS feed passes
-        if not youtube.is_channel_feed_url(url) and any(
-            x in parsed_u.netloc.lower()
-            for x in ("google.", "duckduckgo.", "bing.", "yahoo.", "youtube.")
-        ):
+        if not youtube.is_channel_feed_url(url) and _is_search_host(parsed_u.netloc):
             return None
 
         parsed = feedparser.parse(url)
@@ -124,64 +200,10 @@ def _parse_feed_sync(url: str, html_paywalled: bool = False) -> dict[str, Any] |
         sample_titles = [e.get("title", "") for e in entries[:4] if e.get("title")]
         sample_links = [e.get("link", "") for e in entries[:6] if e.get("link")]
 
-        has_paywall_marker = html_paywalled
-        content_lengths: list[int] = []
-
-        for e in entries[:5]:
-            e_title = e.get("title", "")
-            e_desc = e.get("description", "") or e.get("summary", "")
-            if _detect_paywall_markers(e_title) or _detect_paywall_markers(e_desc):
-                has_paywall_marker = True
-
-            content_list = e.get("content", [])
-            body_len = 0
-            if content_list and isinstance(content_list, list):
-                body_len = max(len(c.get("value", "")) for c in content_list if isinstance(c, dict))
-            if not body_len and e_desc:
-                body_len = len(e_desc)
-            if body_len > 0:
-                content_lengths.append(body_len)
-
+        has_paywall_marker, content_lengths = _scan_entries(entries, html_paywalled)
         if not has_paywall_marker and sample_links:
-            valid_links = [
-                link
-                for link in sample_links[:5]
-                if isinstance(link, str) and link.startswith("http")
-            ]
-            if valid_links:
-
-                def _check_link(link_url: str) -> bool:
-                    try:
-                        with httpx.Client(
-                            headers={"User-Agent": USER_AGENT},
-                            follow_redirects=True,
-                            timeout=3.0,
-                        ) as client:
-                            resp = client.get(link_url)
-                            return resp.status_code == 200 and _check_html_paywall(resp.text)
-                    except Exception:
-                        return False
-
-                with concurrent.futures.ThreadPoolExecutor(
-                    max_workers=min(len(valid_links), 5)
-                ) as executor:
-                    futures = [executor.submit(_check_link, link) for link in valid_links]
-                    for future in concurrent.futures.as_completed(futures):
-                        try:
-                            if future.result():
-                                has_paywall_marker = True
-                                break
-                        except Exception:
-                            pass
-
-        has_full_text = bool(
-            content_lengths and (sum(content_lengths) / len(content_lengths)) >= 800
-        )
-        access_level = (
-            "paywalled"
-            if has_paywall_marker
-            else ("free_full" if has_full_text else "free_excerpt")
-        )
+            has_paywall_marker = _any_link_declares_paywall(sample_links)
+        access_level = _access_level(has_paywall_marker, content_lengths)
 
         sample_articles = [
             {
@@ -210,34 +232,13 @@ def _parse_feed_sync(url: str, html_paywalled: bool = False) -> dict[str, Any] |
             "access_level": access_level,
         }
     except Exception:
+        logger.debug("feed parse failed for %s", url, exc_info=True)
         return None
 
 
-async def _probe_url(url: str) -> dict[str, Any] | None:
-    """Probe a candidate URL. If direct feedparser parses it, returns metadata.
-    If it's an HTML page, extracts <link rel="alternate"> feed candidates and tests them."""
-    if url.startswith("http://"):
-        url = "https://" + url[7:]
-
-    res = await anyio.to_thread.run_sync(_parse_feed_sync, url, False)
-    if res is not None:
-        return res
-
-    parsed_u = urlparse(url)
-    if not parsed_u.netloc or any(
-        x in parsed_u.netloc.lower()
-        for x in ("google.", "duckduckgo.", "bing.", "yahoo.", "youtube.")
-    ):
-        return None
-
-    path_lower = parsed_u.path.lower()
-    is_likely_feed = any(path_lower.endswith(ext) for ext in (".xml", ".atom", ".rss")) or any(
-        x in path_lower for x in ("/feed", "/rss")
-    )
-    if is_likely_feed:
-        # Do not replace specific topical feed path failures with generic root domain feeds
-        return None
-
+async def _probe_html_alternates(url: str) -> tuple[dict[str, Any] | None, bool]:
+    """Fetch the page and test its declared feed links. Returns (feed or None, the page's
+    paywall flag) — the flag survives a later fetch/parse failure."""
     html_paywalled = False
     try:
         async with httpx.AsyncClient(
@@ -246,7 +247,8 @@ async def _probe_url(url: str) -> dict[str, Any] | None:
             timeout=6.0,
         ) as client:
             resp = await client.get(url)
-            if resp.status_code == 200 and "html" in resp.headers.get("content-type", "").lower():
+            content_type = resp.headers.get("content-type", "").lower()
+            if resp.status_code == HTTPStatus.OK and "html" in content_type:
                 if re.search(
                     r'["\']isAccessibleForFree["\']\s*:\s*false', resp.text, flags=re.IGNORECASE
                 ):
@@ -265,10 +267,13 @@ async def _probe_url(url: str) -> dict[str, Any] | None:
                         _parse_feed_sync, candidate, html_paywalled
                     )
                     if cand_res is not None:
-                        return cand_res
+                        return cand_res, html_paywalled
     except Exception:
-        pass
+        logger.debug("html alternates probe failed for %s", url, exc_info=True)
+    return None, html_paywalled
 
+
+async def _probe_site_fallbacks(parsed_u: Any, html_paywalled: bool) -> dict[str, Any] | None:
     base = f"{parsed_u.scheme}://{parsed_u.netloc}"
     for path in ("/feed", "/feed/", "/rss", "/feed.xml", "/rss.xml", "/index.xml", "/atom.xml"):
         cand_url = urljoin(base, path)
@@ -284,6 +289,34 @@ async def _probe_url(url: str) -> dict[str, Any] | None:
                 return cand_res
 
     return None
+
+
+async def _probe_url(url: str) -> dict[str, Any] | None:
+    """Probe a candidate URL. If direct feedparser parses it, returns metadata.
+    If it's an HTML page, extracts <link rel="alternate"> feed candidates and tests them."""
+    if url.startswith("http://"):
+        url = "https://" + url[7:]
+
+    res = await anyio.to_thread.run_sync(_parse_feed_sync, url, False)
+    if res is not None:
+        return res
+
+    parsed_u = urlparse(url)
+    if not parsed_u.netloc or _is_search_host(parsed_u.netloc):
+        return None
+
+    path_lower = parsed_u.path.lower()
+    is_likely_feed = any(path_lower.endswith(ext) for ext in (".xml", ".atom", ".rss")) or any(
+        x in path_lower for x in ("/feed", "/rss")
+    )
+    if is_likely_feed:
+        # Do not replace specific topical feed path failures with generic root domain feeds
+        return None
+
+    res, html_paywalled = await _probe_html_alternates(url)
+    if res is not None:
+        return res
+    return await _probe_site_fallbacks(parsed_u, html_paywalled)
 
 
 async def probe_page_feed(url: str) -> dict[str, Any] | None:
@@ -307,7 +340,8 @@ async def _page_feed_links(page_url: str) -> list[str]:
             headers={"User-Agent": USER_AGENT}, follow_redirects=True, timeout=6.0
         ) as client:
             resp = await client.get(page_url)
-        if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+        content_type = resp.headers.get("content-type", "").lower()
+        if resp.status_code != HTTPStatus.OK or "html" not in content_type:
             return []
         tree = lxml_html.fromstring(resp.text)
         hrefs = tree.xpath(
@@ -316,6 +350,7 @@ async def _page_feed_links(page_url: str) -> list[str]:
             '@type="application/feed+json")]/@href'
         )
     except Exception:
+        logger.debug("page feed link scan failed for %s", page_url, exc_info=True)
         return []
     return list(dict.fromkeys(urljoin(str(resp.url), h) for h in hrefs))
 
@@ -330,8 +365,9 @@ async def _feedsearch_feeds(site_url: str, limit: int = 40) -> list[dict[str, An
             resp = await client.get(
                 "https://feedsearch.dev/api/v1/search", params={"url": host, "info": "true"}
             )
-        data = resp.json() if resp.status_code == 200 else []
+        data = resp.json() if resp.status_code == HTTPStatus.OK else []
     except Exception:
+        logger.debug("feedsearch feeds failed for %s", host, exc_info=True)
         return []
     rows = [
         f for f in (data if isinstance(data, list) else [])
@@ -506,8 +542,12 @@ async def _directory_leads(
             else:
                 batches.append((await feed_directory.search_feeds(theme, language, 100), False))
     else:
-        for topic in feed_directory.focus_topics(text):
-            batches.append((await feed_directory.topic_feeds(topic, language), True))
+        batches.extend(
+            [
+                (await feed_directory.topic_feeds(topic, language), True)
+                for topic in feed_directory.focus_topics(text)
+            ]
+        )
         if not any(items for items, _ in batches) and text:
             batches = [(await feed_directory.search_feeds(text, language, 100), False)]
     by_key: dict[str, _Lead] = {}
@@ -546,6 +586,7 @@ async def _translate_term(session: AsyncSession, term: str, language: str | None
         value = str(parsed.get("term") or "").strip() if isinstance(parsed, dict) else ""
         return value or term
     except Exception:
+        logger.debug("term expansion failed for %r", term, exc_info=True)
         return term
 
 
@@ -572,10 +613,11 @@ async def _news_mentions(term: str, language: str, country: str) -> dict[str, tu
             headers={"User-Agent": USER_AGENT}, follow_redirects=True, timeout=8.0
         ) as client:
             resp = await client.get(NEWS_URL, params=params)
-        if resp.status_code != 200:
+        if resp.status_code != HTTPStatus.OK:
             return {}
         return await anyio.to_thread.run_sync(_parse_news_sources, resp.text)
     except Exception:
+        logger.debug("news mentions lookup failed for %r", term, exc_info=True)
         return {}
 
 
@@ -606,6 +648,7 @@ async def _suggested_leads(
         with llmtrace.context("discovery_suggest", label=f"Feed suggestions for {request[:60]}"):
             parsed, latency = await llm_client.chat_json(system, user)
     except Exception:
+        logger.debug("discovery LLM suggestion failed", exc_info=True)
         return []
     usage.record(
         session,
@@ -646,7 +689,7 @@ def _pre_score(lead: _Lead, max_mentions: int, term_count: int) -> float:
 
 async def _probe_lead(lead: _Lead) -> dict[str, Any] | None:
     urls = [u for u in (lead.feed_url, lead.site_url) if u]
-    if len(urls) == 2 and feed_key(urls[0]) == feed_key(urls[1]):
+    if len(urls) == FEED_AND_SITE_URLS and feed_key(urls[0]) == feed_key(urls[1]):
         urls = urls[:1]
     for url in urls:
         res = await _probe_url(url)
@@ -661,7 +704,7 @@ def _language_matches(lead: _Lead, res: dict[str, Any], language: str | None) ->
     declared = lead.language
     if declared is None:
         text = " ".join(res.get("sample_titles") or [])
-        if len(text) < 20:
+        if len(text) < MIN_LANG_DETECT_CHARS:
             return True
         try:
             declared = detect(text).lower()[:2]
@@ -686,6 +729,7 @@ async def _covers_topic(
         with llmtrace.context("discovery_topic_check", label=str(res.get("title"))[:80]):
             parsed, latency = await llm_client.chat_json(system, user)
     except Exception:
+        logger.debug("topic check failed", exc_info=True)
         return True
     usage.record(
         session,
@@ -707,20 +751,116 @@ def _country_name(language: str | None, country: str | None) -> str | None:
 
         return str(babel.Locale(language or "en").territories.get(country)) or None
     except Exception:
+        logger.debug("territory lookup failed", exc_info=True)
         return None
+
+
+def _search_terms(themes: list[str], text: str) -> list[str]:
+    return themes or ([text] if text else [])
+
+
+async def _catalog_leads(
+    session: AsyncSession,
+    themes: list[str],
+    text: str,
+    locale_parts: tuple[str | None, str | None],
+    excluded: set[str],
+) -> tuple[list[_Lead], int]:
+    language, country = locale_parts
+    terms = _search_terms(themes, text)
+    leads, term_count = await _directory_leads(themes, text, language)
+    usable = [ld for ld in leads if not (ld.feed_url and feed_key(ld.feed_url) in excluded)]
+    if language and country and len(usable) < MIN_DIRECTORY_LEADS:
+        news_terms = terms or ["news"]
+        translated = await asyncio.gather(
+            *(_translate_term(session, t, language) for t in news_terms)
+        )
+        batches = await asyncio.gather(*(_news_mentions(t, language, country) for t in translated))
+        merged: dict[str, tuple[int, str]] = {}
+        for batch in batches:
+            for host, (count, name) in batch.items():
+                old = merged.get(host, (0, name))
+                merged[host] = (old[0] + count, old[1] or name)
+        leads = _merge_news(leads, merged)
+    return leads, term_count
+
+
+def _is_fresh_match(lead: _Lead, res: dict[str, Any], language: str | None, now: float) -> bool:
+    newest = res.get("newest_ts")
+    if newest is not None and now - newest > STALE_DAYS * 86400:
+        return False
+    return _language_matches(lead, res, language)
+
+
+def _lead_score(lead: _Lead, newest: float | None, language: str | None, now: float) -> float:
+    score = lead.pre_score
+    if language:
+        score += 1.0
+    if newest is not None and now - newest <= FRESH_DAYS * 86400:
+        score += 1.0
+    return score
+
+
+def _verified_feed(lead: _Lead, res: dict[str, Any]) -> dict[str, Any]:
+    labels = {"directory": "Curated list", "news": "In the news", "ai": "Suggested by AI"}
+    reason = ", ".join(labels[s] for s in sorted(lead.sources))
+    if lead.subscribers:
+        reason += f" · {lead.subscribers:,} subscribers"
+    return {
+        "title": _clean_feed_title(str(res["title"])) or lead.title,
+        "url": res["url"],
+        "site_url": res.get("site_url") or lead.site_url,
+        "description": res.get("description") or lead.description,
+        "match_reason": reason,
+        "icon_url": lead.icon_url,
+        "access_level": res.get("access_level", "free_excerpt"),
+        "geographic_scope": "national",
+        "sample_articles": res.get("sample_articles", []),
+        "sources": sorted(lead.sources),
+    }
+
+
+def _rank_leads(leads: list[_Lead], excluded: set[str], term_count: int) -> list[_Lead]:
+    max_mentions = max([lead.mentions for lead in leads] + [1])
+    for lead in leads:
+        lead.pre_score = _pre_score(lead, max_mentions, term_count)
+    leads = sorted(leads, key=lambda ld: ld.pre_score, reverse=True)
+    return [ld for ld in leads if not (ld.feed_url and feed_key(ld.feed_url) in excluded)][
+        :MAX_LEADS
+    ]
+
+
+def _split_locale(locale: str | None) -> tuple[str | None, str | None]:
+    lang_part, _, region = (locale or "").replace("-", "_").partition("_")
+    return lang_part.lower() or None, region.upper() or None
+
+
+async def _run_bounded(tasks: list[asyncio.Task[None]], remaining: float) -> None:
+    _, pending = await asyncio.wait(tasks, timeout=max(1.0, remaining))
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def _notify(emit: Emitter | None, event: dict[str, Any]) -> None:
+    if emit is not None:
+        await emit(event)
+
+
+class DiscoveryRequest(TypedDict, total=False):
+    location: str
+    themes: list[str] | None
+    query: str
+    mode: str
+    locale: str | None
+    excluded_urls: list[str] | None
+    lang_code: str | None
+    emit: Emitter | None
 
 
 async def discover_feeds(
     session: AsyncSession,
-    *,
-    location: str = "",
-    themes: list[str] | None = None,
-    query: str = "",
-    mode: str = "smart",
-    locale: str | None = None,
-    excluded_urls: list[str] | None = None,
-    lang_code: str | None = None,
-    emit: Emitter | None = None,
+    **request: Unpack[DiscoveryRequest],
 ) -> list[dict[str, Any]]:
     """Find, verify and rank feeds for categories or a free-text request.
 
@@ -730,17 +870,14 @@ async def discover_feeds(
     `stage`, `progress` and `feed` events while the search runs.
     """
 
-    async def notify(event: dict[str, Any]) -> None:
-        if emit is not None:
-            await emit(event)
-
     started = time.monotonic()
-    themes = [t.strip() for t in (themes or []) if t.strip()]
+    location, query = request.get("location", ""), request.get("query", "")
+    mode, locale = request.get("mode", "smart"), request.get("locale")
+    lang_code, emit = request.get("lang_code"), request.get("emit")
+    themes = [t.strip() for t in (request.get("themes") or []) if t.strip()]
     text = "" if themes else (query.strip() or location.strip())
-    lang_part, _, region = (locale or "").replace("-", "_").partition("_")
-    language = lang_part.lower() or None
-    country = region.upper() or None
-    terms = themes or ([text] if text else [])
+    language, country = _split_locale(locale)
+    terms = _search_terms(themes, text)
     use_smart = mode == "smart" and llm_client.is_configured() and bool(terms)
 
     await activity.emit(
@@ -755,42 +892,21 @@ async def discover_feeds(
         },
     )
 
-    excluded = {feed_key(u) for u in (excluded_urls or [])}
-    term_count = 1
-    await notify({"type": "stage", "stage": "Searching feed sources…"})
-    leads: list[_Lead]
+    excluded = {feed_key(u) for u in (request.get("excluded_urls") or [])}
+    await _notify(emit, {"type": "stage", "stage": "Searching feed sources…"})
     if use_smart:
-        request = ", ".join(terms)
         leads = await _suggested_leads(
-            session, request, language or lang_code, _country_name(language, country)
+            session, ", ".join(terms), language or lang_code, _country_name(language, country)
         )
+        term_count = 1
     else:
-        leads, term_count = await _directory_leads(themes, text, language)
-        usable = [ld for ld in leads if not (ld.feed_url and feed_key(ld.feed_url) in excluded)]
-        if language and country and len(usable) < MIN_DIRECTORY_LEADS:
-            news_terms = terms or ["news"]
-            translated = await asyncio.gather(
-                *(_translate_term(session, t, language) for t in news_terms)
-            )
-            batches = await asyncio.gather(
-                *(_news_mentions(t, language, country) for t in translated)
-            )
-            merged: dict[str, tuple[int, str]] = {}
-            for batch in batches:
-                for host, (count, name) in batch.items():
-                    old = merged.get(host, (0, name))
-                    merged[host] = (old[0] + count, old[1] or name)
-            leads = _merge_news(leads, merged)
+        leads, term_count = await _catalog_leads(
+            session, themes, text, (language, country), excluded
+        )
 
-    max_mentions = max([lead.mentions for lead in leads] + [1])
-    for lead in leads:
-        lead.pre_score = _pre_score(lead, max_mentions, term_count)
-    leads = sorted(leads, key=lambda ld: ld.pre_score, reverse=True)
-    leads = [ld for ld in leads if not (ld.feed_url and feed_key(ld.feed_url) in excluded)][
-        :MAX_LEADS
-    ]
+    leads = _rank_leads(leads, excluded, term_count)
 
-    await notify({"type": "stage", "stage": "Verifying sources…"})
+    await _notify(emit, {"type": "stage", "stage": "Verifying sources…"})
     found: list[tuple[float, dict[str, Any]]] = []
     processed = 0
     seen = set(excluded)
@@ -804,60 +920,35 @@ async def discover_feeds(
             res = await _probe_lead(lead)
         nonlocal processed
         processed += 1
-        await notify(
+        await _notify(
+            emit,
             {
                 "type": "progress",
                 "current": processed,
                 "total": len(leads),
                 "target": lead.title or site_key(lead.site_url),
-            }
+            },
         )
         if res is None:
             return
         key = feed_key(str(res["url"]))
         if key in seen:
             return
-        newest = res.get("newest_ts")
-        if newest is not None and now - newest > STALE_DAYS * 86400:
-            return
-        if not _language_matches(lead, res, language):
+        if not _is_fresh_match(lead, res, language, now):
             return
         if not await _covers_topic(session, terms, res, lead):
             return
         if key in seen:
             return
         seen.add(key)
-        score = lead.pre_score
-        if language:
-            score += 1.0
-        if newest is not None and now - newest <= FRESH_DAYS * 86400:
-            score += 1.0
-        labels = {"directory": "Curated list", "news": "In the news", "ai": "Suggested by AI"}
-        reason = ", ".join(labels[s] for s in sorted(lead.sources))
-        if lead.subscribers:
-            reason += f" · {lead.subscribers:,} subscribers"
-        feed = {
-            "title": _clean_feed_title(str(res["title"])) or lead.title,
-            "url": res["url"],
-            "site_url": res.get("site_url") or lead.site_url,
-            "description": res.get("description") or lead.description,
-            "match_reason": reason,
-            "icon_url": lead.icon_url,
-            "access_level": res.get("access_level", "free_excerpt"),
-            "geographic_scope": "national",
-            "sample_articles": res.get("sample_articles", []),
-            "sources": sorted(lead.sources),
-        }
+        score = _lead_score(lead, res.get("newest_ts"), language, now)
+        feed = _verified_feed(lead, res)
         found.append((score, feed))
-        await notify({"type": "feed", "feed": feed})
+        await _notify(emit, {"type": "feed", "feed": feed})
 
     # Verification is bounded: a slow LLM or site must not turn into a proxy 504.
     remaining = started + settings.discovery_budget_s - time.monotonic()
-    tasks = [asyncio.create_task(check(ld)) for ld in leads]
-    _, pending = await asyncio.wait(tasks, timeout=max(1.0, remaining))
-    for task in pending:
-        task.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
+    await _run_bounded([asyncio.create_task(check(ld)) for ld in leads], remaining)
     final = [f for _, f in sorted(found, key=lambda x: x[0], reverse=True)]
 
     await activity.emit(

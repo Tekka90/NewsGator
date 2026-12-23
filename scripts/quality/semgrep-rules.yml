@@ -1,0 +1,44 @@
+# Hardcoding detectors for the quality gate (offline: local rules only).
+# core/config.py holds the env-overridable defaults, seed_demo.py is demo data.
+# Counted against quality-baseline.json; see scripts/quality.py.
+rules:
+  - id: hardcoded-url
+    languages: [generic]
+    severity: WARNING
+    message: Hardcoded http(s) URL; use settings/env/user input (invariant 0/5).
+    pattern-regex: '["''`]https?://(?!\{)(?!\.\.\.)(?!www\.w3\.org/)(?!search\.yahoo\.com/mrss)[^"''`\s]+'
+    paths:
+      include: ["backend/src/**", "frontend/src/**"]
+      exclude: ["**/*.test.ts", "**/locales/**", "**/i18n/**", "**/*.d.ts", "**/scripts/seed_demo.py"]
+  - id: hardcoded-host-or-ip
+    languages: [generic]
+    severity: WARNING
+    message: Hardcoded localhost/IP; read from configuration.
+    pattern-regex: '["''`][^"''`\n]*(localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.\d+\.\d+)[^"''`\n]*["''`]'
+    paths:
+      include: ["backend/src/**", "frontend/src/**"]
+      exclude: ["**/*.test.ts", "**/*.d.ts", "**/core/config.py", "**/scripts/seed_demo.py"]
+  - id: hardcoded-model-name
+    languages: [generic]
+    severity: ERROR
+    message: Hardcoded LLM/embedding model or provider name; use LLM_MODEL/EMBED_MODEL settings.
+    pattern-regex: '(?i)["''`](gpt-[\w.-]+|claude[\w.-]*|llama[\w.-]*|qwen[\w.-]*|mistral[\w.-]*|gemma[\w.-]*|text-embedding[\w.-]*)["''`]'
+    paths:
+      include: ["backend/src/**", "frontend/src/**"]
+      exclude: ["**/*.test.ts", "**/core/config.py", "**/scripts/seed_demo.py", "**/i18n/**"]
+  - id: hardcoded-language-name
+    languages: [generic]
+    severity: ERROR
+    message: Hardcoded language name; use SUMMARY_LANGUAGE / user language (invariant 1).
+    pattern-regex: '["''`](English|French|German|Spanish|Italian|Portuguese|Dutch)["''`]'
+    paths:
+      include: ["backend/src/**"]
+      exclude: ["**/services/prompts.py"]  # LANGUAGE_NAMES: code -> display name lookup table
+  - id: hardcoded-credential
+    languages: [generic]
+    severity: ERROR
+    message: Possible hardcoded credential or API key.
+    pattern-regex: '(?i)(api[_-]?key|secret|token|passwd|password)\s*[:=]\s*["''][A-Za-z0-9_\-/+=]{12,}["'']'
+    paths:
+      include: ["backend/src/**", "frontend/src/**"]
+      exclude: ["**/*.test.ts"]

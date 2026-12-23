@@ -5,6 +5,7 @@ required (cookie / Bearer / ?token=) — <img> tags cannot set headers, so the
 GUI appends the session token when it has one.
 """
 
+import logging
 import re
 import time
 from urllib.parse import urljoin
@@ -16,6 +17,8 @@ from fastapi.responses import Response
 from app.api.deps import current_user
 from app.core.config import settings
 from app.models import User
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/favicon", tags=["favicon"])
 
@@ -53,6 +56,9 @@ def _icon_links(html: str) -> list[str]:
     return out
 
 
+_MIN_DOMAIN_LABELS = 2
+
+
 async def _fetch_host_favicon(host: str) -> tuple[bytes, str]:
     """Favicon for one exact host: /favicon.ico first, then the homepage's
     <link rel=icon> (many sites no longer serve the conventional path)."""
@@ -67,7 +73,8 @@ async def _fetch_host_favicon(host: str) -> tuple[bytes, str]:
                 media = resp.headers.get("content-type", "image/x-icon").split(";")[0].strip()
                 return resp.content, media
         except Exception:
-            pass  # fall through to homepage parsing
+            logger.debug("favicon.ico fetch failed for %s", host, exc_info=True)
+            # fall through to homepage parsing
         resp = await client.get(base)
         resp.raise_for_status()
         for href in _icon_links(resp.text[:_MAX_HTML]):
@@ -78,6 +85,7 @@ async def _fetch_host_favicon(host: str) -> tuple[bytes, str]:
                 icon = await client.get(url)
                 icon.raise_for_status()
             except Exception:
+                logger.debug("icon fetch failed for %s", url, exc_info=True)
                 continue
             if 0 < len(icon.content) <= _MAX_BYTES:
                 media = icon.headers.get("content-type", "image/x-icon").split(";")[0].strip()
@@ -98,9 +106,10 @@ async def _fetch_favicon(host: str) -> tuple[bytes, str]:
         try:
             return await _fetch_host_favicon(candidate)
         except Exception as exc:
+            logger.debug("favicon lookup failed for %s", candidate, exc_info=True)
             last_exc = exc
         labels = candidate.split(".")
-        if len(labels) <= 2:
+        if len(labels) <= _MIN_DOMAIN_LABELS:
             raise last_exc
         candidate = ".".join(labels[1:])
 
@@ -124,6 +133,7 @@ async def favicon(
     try:
         content, media = await _fetch_favicon(host)
     except Exception:
+        logger.debug("favicon unavailable for %s", host, exc_info=True)
         _cache[host] = (time.time() + _FAILURE_TTL_S, None, "")
         raise HTTPException(404, "No favicon") from None
     _cache[host] = (time.time() + ttl, content, media)

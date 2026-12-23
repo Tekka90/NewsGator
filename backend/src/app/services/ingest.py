@@ -6,9 +6,11 @@ events and persists article state immediately.
 
 import asyncio
 import calendar
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from http import HTTPStatus
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import anyio
@@ -23,6 +25,8 @@ from app.models import Article, Feed
 from app.services import activity, video_detect, youtube
 from app.services.fulltext import fetch_full_text
 
+logger = logging.getLogger(__name__)
+
 TRACKING_PARAMS_PREFIXES = ("utm_",)
 TRACKING_PARAMS_EXACT = {"fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "ref"}
 
@@ -34,9 +38,9 @@ def parse_opml(content: bytes) -> list[tuple[str, str]]:
 
     Runs synchronously — call via anyio.to_thread for large files.
     """
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as SafeET
 
-    root = ET.fromstring(content)
+    root = SafeET.fromstring(content)
     feeds: list[tuple[str, str]] = []
     for outline in root.iter("outline"):
         url = outline.get("xmlUrl")
@@ -236,6 +240,7 @@ async def poll_feed(session: AsyncSession, feed: Feed) -> int:
     try:
         new_count = await _poll_feed_inner(session, feed)
     except Exception as exc:
+        logger.warning("feed poll failed: %s", feed.url, exc_info=True)
         await _record_failure(session, feed, exc)
         return 0
 
@@ -254,12 +259,13 @@ async def poll_feed(session: AsyncSession, feed: Feed) -> int:
     return new_count
 
 
-async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
+async def _fetch_entries(feed: Feed) -> list[feedparser.FeedParserDict] | None:
+    """Conditional GET + parse. None when the feed is not modified."""
     status_code, content, headers = await _http_get(feed)
 
-    if status_code == 304:  # not modified
-        return 0
-    if status_code >= 400:
+    if status_code == HTTPStatus.NOT_MODIFIED:  # not modified
+        return None
+    if status_code >= HTTPStatus.BAD_REQUEST:
         raise RuntimeError(f"HTTP {status_code}")
 
     feed.etag = headers.get("etag")
@@ -268,17 +274,15 @@ async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
     title, entries = await anyio.to_thread.run_sync(_parse_entries, content)
     if title and not feed.title:
         feed.title = title
+    return entries
 
-    # Backfill window (SPEC §9): only on the very first poll, skip entries older
-    # than the feed's window (settings default when unset, 0 = everything).
-    # Later polls rely on (feed_id, guid)/URL dedupe — the window never re-applies.
-    cutoff: datetime | None = None
-    if feed.last_fetched_at is None:
-        window = feed.backfill_days
-        if window is None:
-            window = settings.feed_backfill_days
-        if window > 0:
-            cutoff = datetime.now(UTC) - timedelta(days=window)
+
+async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
+    entries = await _fetch_entries(feed)
+    if entries is None:
+        return 0
+
+    cutoff, window = _backfill_cutoff(feed)
 
     new_count = 0
     skipped_old = 0
@@ -303,23 +307,7 @@ async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
         if await _is_duplicate(session, feed, guid, link):
             continue
 
-        raw_content = ""
-        if entry.get("content"):
-            raw_content = str(entry.content[0].get("value", ""))
-        elif entry.get("summary"):
-            raw_content = str(entry.summary)
-
-        article = Article(
-            feed_id=feed.id,
-            guid=guid,
-            url=canonicalize_url(link),
-            title=str(entry.get("title", "")),
-            image_url=_entry_image(entry),
-            raw_content=raw_content,
-            published_at=published,
-            processing_state="fetched",
-            **video_detect.youtube_video_fields(canonicalize_url(link)),
-        )
+        article = _new_article(feed, entry, guid, link, published)
         session.add(article)
         await session.flush()  # assign id before fulltext stage
 
@@ -342,16 +330,7 @@ async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
             },
         )
     await session.commit()
-    # Full-text fetch AFTER the commit above released the writer lock. Each
-    # article commits on its own (fetch_full_text leaves the state at 'fulltext'),
-    # so the lock is only held for the quick UPDATE, never across the network.
-    for article_id in fulltext_pending:
-        art = await session.get(Article, article_id)
-        if art is None:
-            continue
-        await fetch_full_text(session, art, feed)
-        await session.commit()
-        llm_handoff.append(article_id)
+    await _fetch_pending_fulltext(session, feed, fulltext_pending, llm_handoff)
     # Hand off to the LLM queue (summarize → embed → cluster) only AFTER the
     # commit: the worker reads through a fresh session, so enqueuing earlier
     # races the commit and silently drops the article (stuck in 'fulltext').
@@ -361,6 +340,65 @@ async def _poll_feed_inner(session: AsyncSession, feed: Feed) -> int:
         for article_id in llm_handoff:
             enqueue_article(article_id)
     return new_count
+
+
+def _backfill_cutoff(feed: Feed) -> tuple[datetime | None, int | None]:
+    """Backfill window (SPEC §9): only on the very first poll, skip entries older
+    than the feed's window (settings default when unset, 0 = everything).
+    Later polls rely on (feed_id, guid)/URL dedupe — the window never re-applies.
+    Returns (cutoff, window days).
+    """
+    cutoff: datetime | None = None
+    window: int | None = None
+    if feed.last_fetched_at is None:
+        window = feed.backfill_days
+        if window is None:
+            window = settings.feed_backfill_days
+        if window > 0:
+            cutoff = datetime.now(UTC) - timedelta(days=window)
+    return cutoff, window
+
+
+def _new_article(
+    feed: Feed,
+    entry: feedparser.FeedParserDict,
+    guid: str,
+    link: str,
+    published: datetime | None,
+) -> Article:
+    raw_content = ""
+    if entry.get("content"):
+        raw_content = str(entry.content[0].get("value", ""))
+    elif entry.get("summary"):
+        raw_content = str(entry.summary)
+
+    return Article(
+        feed_id=feed.id,
+        guid=guid,
+        url=canonicalize_url(link),
+        title=str(entry.get("title", "")),
+        image_url=_entry_image(entry),
+        raw_content=raw_content,
+        published_at=published,
+        processing_state="fetched",
+        **video_detect.youtube_video_fields(canonicalize_url(link)),
+    )
+
+
+async def _fetch_pending_fulltext(
+    session: AsyncSession, feed: Feed, pending: list[int], llm_handoff: list[int]
+) -> None:
+    """Full-text fetch AFTER the batch commit released the writer lock. Each
+    article commits on its own (fetch_full_text leaves the state at 'fulltext'),
+    so the lock is only held for the quick UPDATE, never across the network.
+    """
+    for article_id in pending:
+        art = await session.get(Article, article_id)
+        if art is None:
+            continue
+        await fetch_full_text(session, art, feed)
+        await session.commit()
+        llm_handoff.append(article_id)
 
 
 async def _is_duplicate(session: AsyncSession, feed: Feed, guid: str, link: str) -> bool:

@@ -25,12 +25,15 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from app.services import youtube
+
+logger = logging.getLogger(__name__)
 
 MEDIA_KIND_VIDEO = "video"
 PROVIDER_YOUTUBE = "youtube"
@@ -352,6 +355,7 @@ def detect_video(html: str, base_url: str = "", body_chars: int = 0) -> VideoHin
         if candidate and is_main_content(candidate, body_chars):
             return candidate.hint
     except Exception:
+        logger.debug("video detection failed", exc_info=True)
         return None
     return None
 

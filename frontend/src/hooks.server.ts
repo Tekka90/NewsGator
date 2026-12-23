@@ -14,10 +14,10 @@ if (!g.__ngUndiciGuard) {
   g.__ngUndiciGuard = true;
   process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
     if (err?.code === 'ERR_ASSERTION' && /undici/.test(err.stack ?? '')) {
-      console.error('[proxy] ignored undici assertion:', err.message.split('\n')[0]);
+      process.stderr.write(`[proxy] ignored undici assertion: ${err.message.split('\n')[0]}\n`);
       return;
     }
-    console.error(err);
+    process.stderr.write(`${err.stack ?? String(err)}\n`);
     process.exit(1);
   });
 }

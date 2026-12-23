@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { api, faviconUrl, imageSrc } from '#lib/api';
@@ -8,7 +9,7 @@
   import ReadeckIcon from '#lib/components/ReadeckIcon.svelte';
   import ShareButton from '#lib/components/ShareButton.svelte';
   import PresetBar from '#lib/components/PresetBar.svelte';
-  import { t, tNow } from '#lib/i18n';
+  import { t } from '#lib/i18n';
   import {
     adjustSavedCounts,
     defaultPresets,
@@ -25,6 +26,36 @@
     StoryListItem,
     StoryPreset
   } from '#lib/types';
+  import {
+    HOURS_PER_DAY,
+    ICON_SIZE_SM,
+    MAX_SOURCE_FAVICONS,
+    MINUTES_PER_HOUR,
+    MS_PER_MINUTE
+  } from '#lib/constants';
+
+  const NIGHT_START_HOUR = 22;
+  const NIGHT_END_HOUR = 5;
+  const EARLY_END_HOUR = 9;
+  const MORNING_END_HOUR = 12;
+  const NOON_END_HOUR = 14;
+  const AFTERNOON_END_HOUR = 18;
+  const PULL_RESISTANCE = 0.5;
+  const PULL_MAX_PX = 90;
+  const PULL_THRESHOLD_PX = 60;
+  const PULL_HINT_HEIGHT_PX = 36;
+  const HISTORY_PREFETCH_INDEX = 3;
+  const SCROLL_SLACK_PX = 4;
+  const AXIS_LOCK_PX = 8;
+  const SWIPE_COMMIT_PX = 80;
+  const SWIPE_DOWN_PX = 90;
+  const BOUNCE_VIEWPORT_RATIO = 0.16;
+  const BOUNCE_MIN_PX = 110;
+  const BOUNCE_MAX_PX = 180;
+  const SAVE_BOUNCE_MS = 140;
+  const MIN_FLY_PX = 480;
+  const FLY_MS = 220;
+  const CARD_ROTATE_DIVISOR = 30;
 
   let stories = $state<StoryListItem[]>([]);
   let categories = $state<Category[]>([]);
@@ -35,12 +66,12 @@
   let presets = $state<StoryPreset[]>(defaultPresets());
   let compact = $state(false);
   let activeId = $state<string | null>(null);
-  let activePreset = $derived(presets.find((p) => p.id === activeId) ?? null);
+  const activePreset = $derived(presets.find((p) => p.id === activeId) ?? null);
   let sortOverride = $state<PresetSort | null>(null);
   let orderOverride = $state<PresetOrder | null>(null);
-  let sort = $derived<PresetSort>(sortOverride ?? activePreset?.sort ?? 'published');
-  let order = $derived<PresetOrder>(orderOverride ?? activePreset?.order ?? 'asc');
-  let savedOnly = $derived(activePreset?.criteria.status === 'saved');
+  const sort = $derived<PresetSort>(sortOverride ?? activePreset?.sort ?? 'published');
+  const order = $derived<PresetOrder>(orderOverride ?? activePreset?.order ?? 'asc');
+  const savedOnly = $derived(activePreset?.criteria.status === 'saved');
   let category = $state('');
   // 0 = all feeds (transient — not a persisted per-user pref)
   let feedId = $state(0);
@@ -49,14 +80,14 @@
   // titles), so advanced filters live in a bottom sheet on touch devices.
   let filterSheetOpen = $state(false);
   // Badge on the Filters button: how many advanced filters are non-default.
-  let advFilters = $derived((feedId ? 1 : 0) + (category ? 1 : 0));
+  const advFilters = $derived((feedId ? 1 : 0) + (category ? 1 : 0));
   let loading = $state(true);
   let isMobile = $state(false);
   let readeckEnabled = $state(false);
-  let readeckSaving = $state<Record<number, boolean>>({});
+  const readeckSaving = $state<Record<number, boolean>>({});
   let saving = $state<Record<number, boolean>>({});
   let presetCounts = $state<Record<string, number>>({});
-  let specialViewWasSelected = $derived(
+  const specialViewWasSelected = $derived(
     activeId === 'followed' || activeId === 'hidden'
   );
   // Sticky title + filter bar — its height is measured at click time so a
@@ -81,38 +112,38 @@
   let anchorIndex = $state(0);
   let historyDone = $state(true);
   let historyLoading = false;
-  let historyEnabled = $derived(isMobile && supportsHistory(activePreset, sort));
-  let hiddenOnly = $derived(activePreset?.criteria.hidden_only === true);
+  const historyEnabled = $derived(isMobile && supportsHistory(activePreset, sort));
+  const hiddenOnly = $derived(activePreset?.criteria.hidden_only === true);
 
-  let current = $derived(index < stories.length ? stories[index] : null);
+  const current = $derived(index < stories.length ? stories[index] : null);
   // Past the last card = the "all caught up" end card
-  let atEnd = $derived(stories.length > 0 && index >= stories.length);
+  const atEnd = $derived(stories.length > 0 && index >= stories.length);
 
   /** Time-of-day-aware end-of-deck message. Generated locally so it is instant
       and works offline in the PWA — no LLM round-trip at the end of a session. */
   function pickDoneMessage(now = new Date()): { emoji: string; title: string; body: string } {
     const h = now.getHours();
     const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
-    if (h >= 22 || h < 5)
+    if (h >= NIGHT_START_HOUR || h < NIGHT_END_HOUR)
       return pick([
         { emoji: '🌙', title: 'stories.doneTitle', body: 'stories.done_night1' },
         { emoji: '😴', title: 'stories.doneTitle', body: 'stories.done_night2' },
       ]);
-    if (h < 9)
+    if (h < EARLY_END_HOUR)
       return pick([
         { emoji: '☀️', title: 'stories.doneTitle', body: 'stories.done_early1' },
         { emoji: '☕', title: 'stories.doneTitle', body: 'stories.done_early2' },
       ]);
-    if (h < 12)
+    if (h < MORNING_END_HOUR)
       return pick([
         { emoji: '🌤', title: 'stories.doneTitle', body: 'stories.done_morning1' },
         { emoji: '💪', title: 'stories.doneTitle', body: 'stories.done_morning2' },
       ]);
-    if (h < 14)
+    if (h < NOON_END_HOUR)
       return pick([
         { emoji: '🍽', title: 'stories.doneTitle', body: 'stories.done_noon1' },
       ]);
-    if (h < 18)
+    if (h < AFTERNOON_END_HOUR)
       return pick([
         { emoji: '🌤', title: 'stories.doneTitle', body: 'stories.done_afternoon1' },
         { emoji: '🚶', title: 'stories.doneTitle', body: 'stories.done_afternoon2' },
@@ -153,13 +184,13 @@
     const t = e.touches[0];
     if (!t) return;
     const dy = t.clientY - pullStartY;
-    if (dy > 0 && atTop()) pullDist = Math.min(dy * 0.5, 90);
+    if (dy > 0 && atTop()) pullDist = Math.min(dy * PULL_RESISTANCE, PULL_MAX_PX);
   }
 
   async function onPullEnd() {
     if (!pulling) return;
     pulling = false;
-    if (pullDist >= 60 && !refreshing) {
+    if (pullDist >= PULL_THRESHOLD_PX && !refreshing) {
       refreshing = true;
       await load();
       refreshing = false;
@@ -324,7 +355,7 @@
   }
 
   $effect(() => {
-    if (index <= 3) void loadMoreHistory();
+    if (index <= HISTORY_PREFETCH_INDEX) void loadMoreHistory();
   });
 
   /** Selecting a view applies its criteria + sort/order and drops every manual override. */
@@ -378,11 +409,11 @@
   }
 
   function ago(iso: string, tr: (key: string, params?: Record<string, string | number>) => string): string {
-    const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
-    if (mins < 60) return tr('stories.agoMinutes', { n: mins });
-    const h = Math.floor(mins / 60);
-    if (h < 24) return tr('stories.agoHours', { n: h });
-    return tr('stories.agoDays', { n: Math.floor(h / 24) });
+    const mins = Math.floor((Date.now() - new Date(iso).getTime()) / MS_PER_MINUTE);
+    if (mins < MINUTES_PER_HOUR) return tr('stories.agoMinutes', { n: mins });
+    const h = Math.floor(mins / MINUTES_PER_HOUR);
+    if (h < HOURS_PER_DAY) return tr('stories.agoHours', { n: h });
+    return tr('stories.agoDays', { n: Math.floor(h / HOURS_PER_DAY) });
   }
 
   // Track hero-image load per story so a swiping change never shows the
@@ -412,7 +443,7 @@
     const headerH =
       (document.querySelector('.shell nav')?.getBoundingClientRect().height ?? 0) +
       (pagehead?.getBoundingClientRect().height ?? 0);
-    const top = next.getBoundingClientRect().top + window.scrollY - headerH - 4;
+    const top = next.getBoundingClientRect().top + window.scrollY - headerH - SCROLL_SLACK_PX;
     // only ever scroll down — never yank the page back up
     if (top > window.scrollY) window.scrollTo({ top, behavior: 'smooth' });
   }
@@ -483,7 +514,7 @@
     if (!dragging) return;
     const mx = e.clientX - dragStartX;
     const my = e.clientY - dragStartY;
-    if (axisLock === null && (Math.abs(mx) > 8 || Math.abs(my) > 8)) {
+    if (axisLock === null && (Math.abs(mx) > AXIS_LOCK_PX || Math.abs(my) > AXIS_LOCK_PX)) {
       axisLock = Math.abs(mx) > Math.abs(my) ? 'x' : 'y';
     }
     if (axisLock === 'x') {
@@ -499,14 +530,14 @@
     if (!dragging) return;
     dragging = false;
     if (axisLock === 'x') {
-      if (dx <= -80) commit('left');
-      else if (dx >= 80) commit('right');
+      if (dx <= -SWIPE_COMMIT_PX) commit('left');
+      else if (dx >= SWIPE_COMMIT_PX) commit('right');
       else dx = 0;
     } else if (
       axisLock === 'y' &&
       swipeDownAllowed &&
-      dy >= 90 &&
-      Math.abs((window.scrollY ?? document.documentElement.scrollTop ?? 0) - startScrollY) < 4
+      dy >= SWIPE_DOWN_PX &&
+      Math.abs((window.scrollY ?? document.documentElement.scrollTop ?? 0) - startScrollY) < SCROLL_SLACK_PX
     ) {
       commit('down');
     } else {
@@ -524,14 +555,14 @@
         dy = 0;
         return;
       }
-      const bounce = Math.min(Math.max(window.innerHeight * 0.16, 110), 180);
+      const bounce = Math.min(Math.max(window.innerHeight * BOUNCE_VIEWPORT_RATIO, BOUNCE_MIN_PX), BOUNCE_MAX_PX);
       dy = bounce;
       setTimeout(() => {
         void toggleSaved(story);
         snap = true;
         dy = 0;
         requestAnimationFrame(() => requestAnimationFrame(() => (snap = false)));
-      }, 140);
+      }, SAVE_BOUNCE_MS);
       return;
     }
     // left past the last story lands on the "all caught up" card; right from it comes back
@@ -540,7 +571,7 @@
     // fly fully off-screen: a fixed 480px only covers phones — on wide iPad
     // screens the card must clear the whole viewport (and visibly travel over
     // the page gutters, not clip at the 960px column edge)
-    const fly = Math.max(window.innerWidth, 480);
+    const fly = Math.max(window.innerWidth, MIN_FLY_PX);
     dx = dir === 'left' ? -fly : fly;
     setTimeout(() => {
       if (dir === 'left' && story && !story.is_read) {
@@ -553,7 +584,7 @@
       dx = 0;
       dy = 0;
       requestAnimationFrame(() => requestAnimationFrame(() => (snap = false)));
-    }, 220);
+    }, FLY_MS);
   }
 
   // Preload adjacent story images so swipes feel instant.
@@ -582,9 +613,9 @@
   </h1>
 
   {#if isMobile && (pullDist > 0 || refreshing)}
-    <div class="pullhint" style:height="{refreshing ? 36 : pullDist}px">
+    <div class="pullhint" style:height="{refreshing ? PULL_HINT_HEIGHT_PX : pullDist}px">
       <span class:spinning={refreshing}>↓</span>
-      <span class="pulltext">{refreshing ? $t('stories.refreshing') : pullDist >= 60 ? $t('stories.releaseToRefresh') : $t('stories.pullToRefresh')}</span>
+      <span class="pulltext">{refreshing ? $t('stories.refreshing') : pullDist >= PULL_THRESHOLD_PX ? $t('stories.releaseToRefresh') : $t('stories.pullToRefresh')}</span>
     </div>
   {/if}
 
@@ -689,7 +720,7 @@
       {#if savedOnly}
         {$t('stories.emptySaved')}
       {:else}
-        {$t('stories.emptyBefore')} <a href="/feeds">{$t('stories.emptyLink')}</a> {$t('stories.emptyAfter')}
+        {$t('stories.emptyBefore')} <a href={resolve('/feeds')}>{$t('stories.emptyLink')}</a> {$t('stories.emptyAfter')}
       {/if}
     </p>
   </div>
@@ -721,7 +752,7 @@
       <article
         class="card deckcard"
         class:readcard={current.is_read}
-        style:transform="translate({dx}px, {dy}px) rotate({dx / 30}deg)"
+        style:transform="translate({dx}px, {dy}px) rotate({dx / CARD_ROTATE_DIVISOR}deg)"
         style:transition={dragging || snap ? 'none' : 'transform 0.22s ease-out'}
       >
       <div class="row">
@@ -753,7 +784,7 @@
             onclick={(e) => current && saveReadeck(current, e)}
             disabled={readeckSaving[current.id]}
           >
-            {#if readeckSaving[current.id]}…{:else}<ReadeckIcon size={15} />{/if}
+            {#if readeckSaving[current.id]}…{:else}<ReadeckIcon size={ICON_SIZE_SM} />{/if}
           </button>
         {/if}
         <ShareButton storyId={current.id} iconOnly buttonClass="readbtn" />
@@ -775,24 +806,24 @@
           />
         {/key}
       {/if}
-      <h2><a href="/stories/{current.id}">{current.title}</a></h2>
+      <h2><a href={resolve('/stories/[id]', { id: String(current.id) })}>{current.title}</a></h2>
       <p class="decksummary">{current.summary}</p>
       <div class="meta">
-        {#each current.source_hosts.slice(0, 4) as host}
+        {#each current.source_hosts.slice(0, MAX_SOURCE_FAVICONS) as host, i (i)}
           <span class="fav" title={host}
             >{host[0]}<img src={faviconUrl(host)} alt="" loading="lazy" onerror={hideFav} /></span
           >
         {/each}
         <span>{$t('stories.sources', { count: current.source_count })}</span>
         <span>v{current.version}</span>
-        <a href="/stories/{current.id}">{$t('stories.fullStory')}</a>
+        <a href={resolve('/stories/[id]', { id: String(current.id) })}>{$t('stories.fullStory')}</a>
       </div>
       </article>
     {:else}
       <!-- end of deck — the "you're done, go live your life" card -->
       <article
         class="card deckcard donecard"
-        style:transform="translate({dx}px, {dy}px) rotate({dx / 30}deg)"
+        style:transform="translate({dx}px, {dy}px) rotate({dx / CARD_ROTATE_DIVISOR}deg)"
         style:transition={dragging || snap ? 'none' : 'transform 0.22s ease-out'}
       >
         <span class="doneemoji">{doneMsg.emoji}</span>
@@ -839,7 +870,7 @@
             onclick={(e) => saveReadeck(story, e)}
             disabled={readeckSaving[story.id]}
           >
-            {#if readeckSaving[story.id]}…{:else}<ReadeckIcon size={15} />{/if}
+            {#if readeckSaving[story.id]}…{:else}<ReadeckIcon size={ICON_SIZE_SM} />{/if}
           </button>
         {/if}
         <ShareButton storyId={story.id} iconOnly buttonClass="readbtn" />
@@ -852,7 +883,7 @@
         </button>
         <span class="age">{ago(story.published_at ?? story.last_updated_at, $t)}</span>
       </div>
-      <a class="storylink" href="/stories/{story.id}">
+      <a class="storylink" href={resolve('/stories/[id]', { id: String(story.id) })}>
         <div class="body">
           {#if story.image_url}
             <img class="thumb" src={imageSrc(story.image_url)} alt="" loading="lazy" />
@@ -861,7 +892,7 @@
             <h2>{story.title}</h2>
             <p class="summary">{story.summary}</p>
             <div class="meta">
-              {#each story.source_hosts.slice(0, 4) as host}
+              {#each story.source_hosts.slice(0, MAX_SOURCE_FAVICONS) as host, i (i)}
                 <span class="fav" title={host}
                   >{host[0]}<img
                     src={faviconUrl(host)}

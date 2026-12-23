@@ -60,10 +60,10 @@ def render_story_html(
         parts.append(f'<img src="{esc(story.image_url, quote=True)}" alt="">')
     parts.append(_summary_to_html(story.summary))
     parts.append("<h2>Sources</h2><ul>")
-    for a in articles:
-        parts.append(
-            f'<li><a href="{esc(a.url, quote=True)}">{esc(a.title or a.url)}</a></li>'
-        )
+    parts.extend(
+        f'<li><a href="{esc(a.url, quote=True)}">{esc(a.title or a.url)}</a></li>'
+        for a in articles
+    )
     parts.append("</ul>")
     if primary is not None:
         parts.append(

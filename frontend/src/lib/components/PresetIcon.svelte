@@ -1,8 +1,9 @@
 <script lang="ts">
   import { resolveIcon } from '#lib/presetIcons';
+  import { ICON_SIZE_SM } from '#lib/constants';
 
-  let { icon, size = 15 }: { icon: string | null | undefined; size?: number } = $props();
-  let resolved = $derived(resolveIcon(icon));
+  const { icon, size = ICON_SIZE_SM }: { icon: string | null | undefined; size?: number } = $props();
+  const resolved = $derived(resolveIcon(icon));
 </script>
 
 {#if resolved.type === 'svg'}

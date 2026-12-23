@@ -1,5 +1,6 @@
 """Async SQLAlchemy engine/session setup."""
 
+import logging
 from collections.abc import AsyncIterator
 
 from sqlalchemy import event
@@ -11,13 +12,24 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
+logger = logging.getLogger(__name__)
+
+_NOT_INITIALIZED = "Engine not initialized — call init_engine() first"
+
 
 class Base(DeclarativeBase):
     pass
 
 
-_engine: AsyncEngine | None = None
-_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+class _DbState:
+    """Process-wide engine and session factory (set by init_engine)."""
+
+    engine: AsyncEngine | None = None
+    session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+_state = _DbState()
 
 
 def _unwrap_sqlite_conn(dbapi_conn: object) -> object:
@@ -60,31 +72,35 @@ def _configure_sqlite_on_connect(dbapi_conn: object, _record: object) -> None:
         raw.enable_load_extension(True)
         sqlite_vec.load(raw)
     except Exception:
-        pass  # extension unavailable → in-memory vector fallback
+        # extension unavailable → in-memory vector fallback
+        logger.debug("sqlite-vec extension unavailable", exc_info=True)
 
 
 def init_engine(database_url: str) -> AsyncEngine:
-    global _engine, _session_factory
-    _engine = create_async_engine(database_url, echo=False)
+    engine = create_async_engine(database_url, echo=False)
+    _state.engine = engine
     if database_url.startswith("sqlite"):
-        event.listens_for(_engine.sync_engine, "connect")(_configure_sqlite_on_connect)
-    _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
-    return _engine
+        event.listens_for(engine.sync_engine, "connect")(_configure_sqlite_on_connect)
+    _state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    return engine
 
 
 def get_engine() -> AsyncEngine:
-    assert _engine is not None, "Engine not initialized — call init_engine() first"
-    return _engine
+    if _state.engine is None:
+        raise RuntimeError(_NOT_INITIALIZED)
+    return _state.engine
 
 
 def new_session() -> AsyncSession:
     """A standalone session for work that outlives the request dependency (streaming)."""
-    assert _session_factory is not None, "Engine not initialized — call init_engine() first"
-    return _session_factory()
+    if _state.session_factory is None:
+        raise RuntimeError(_NOT_INITIALIZED)
+    return _state.session_factory()
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency yielding a session."""
-    assert _session_factory is not None, "Engine not initialized — call init_engine() first"
-    async with _session_factory() as session:
+    if _state.session_factory is None:
+        raise RuntimeError(_NOT_INITIALIZED)
+    async with _state.session_factory() as session:
         yield session

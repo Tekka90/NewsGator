@@ -15,8 +15,8 @@ from app.services.vectorstore import InMemoryVectorStore
 def _isolate(monkeypatch: pytest.MonkeyPatch) -> InMemoryVectorStore:
     monkeypatch.setattr(process, "_queue", asyncio.Queue())
     monkeypatch.setattr(process, "_queued_ids", set())
-    monkeypatch.setattr(process, "_worker_task", None)
-    monkeypatch.setattr(process, "_in_flight", 0)
+    monkeypatch.setattr(process._state, "task", None)
+    monkeypatch.setattr(process._state, "in_flight", 0)
     store = InMemoryVectorStore()
     monkeypatch.setattr(process, "get_vector_store", lambda session=None: store)
     monkeypatch.setattr(cluster, "get_vector_store", lambda session=None: store)
@@ -41,7 +41,7 @@ def test_enqueue_dedupes_and_queue_depth_counts_in_flight(monkeypatch) -> None:
     process.enqueue_article(5)
     process.enqueue_article(6)
     assert process.queue_depth() == 2 and broadcasts == [1, 2]
-    monkeypatch.setattr(process, "_in_flight", 1)
+    monkeypatch.setattr(process._state, "in_flight", 1)
     assert process.queue_depth() == 3
 
 
@@ -59,16 +59,16 @@ async def test_worker_processes_queue_and_survives_failures(db_session, monkeypa
     for i in (1, 2, 3, 4):
         process.enqueue_article(i)
     process.start_worker()
-    first = process._worker_task
+    first = process._state.task
     process.start_worker()
-    assert process._worker_task is first
+    assert process._state.task is first
     await asyncio.wait_for(process._queue.join(), 10)
     await process.stop_worker()
-    assert process._worker_task is None
+    assert process._state.task is None
     await process.stop_worker()  # idempotent
 
     assert handled == [1, 2, 3, 4]  # a failure never stops the loop
-    assert process._in_flight == 0 and process._queued_ids == set()
+    assert process._state.in_flight == 0 and process._queued_ids == set()
     async with db_session() as s:
         errs = (
             await s.scalars(

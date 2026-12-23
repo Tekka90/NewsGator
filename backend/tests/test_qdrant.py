@@ -9,9 +9,9 @@ from app.services.vectorstore import InMemoryVectorStore, init_vector_store
 
 @pytest.fixture(autouse=True)
 def reset_store(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(vectorstore, "_store", None)
+    monkeypatch.setattr(vectorstore._holder, "store", None)
     yield
-    monkeypatch.setattr(vectorstore, "_store", None)
+    monkeypatch.setattr(vectorstore._holder, "store", None)
 
 
 async def test_qdrant_backend_creates_collections(
@@ -50,7 +50,7 @@ async def test_qdrant_backend_creates_collections(
     async with db_session() as s:
         store = await init_vector_store(s)
     assert set(created) == {qdrant_store.ARTICLES, qdrant_store.STORIES}
-    assert vectorstore._store is store
+    assert vectorstore._holder.store is store
 
 
 async def test_qdrant_unreachable_falls_back_to_memory(
@@ -84,4 +84,4 @@ async def test_qdrant_unreachable_falls_back_to_memory(
     async with db_session() as s:
         with pytest.raises(ConnectionError):
             await init_vector_store(s)
-    assert isinstance(vectorstore._store, InMemoryVectorStore)
+    assert isinstance(vectorstore._holder.store, InMemoryVectorStore)

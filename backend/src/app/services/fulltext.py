@@ -11,9 +11,11 @@ cached for `archive_failure_cache_hours`. All extraction runs via anyio.to_threa
 
 import html as html_lib
 import json
+import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from urllib.parse import quote, urlparse
 
 import anyio
@@ -27,6 +29,8 @@ from app.models import Article, Feed
 from app.services import activity, video_detect, youtube
 
 # Coarse markers — good enough to route to the next fallback (SPEC §9)
+logger = logging.getLogger(__name__)
+
 PAYWALL_MARKERS = (
     "subscribe to continue",
     "subscription required",
@@ -44,6 +48,7 @@ ARCHIVE_USER_AGENT = (
     "(KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 )
 MIN_INTERVAL_S = 2.0  # per-domain rate limit
+ROBOTS_CACHE_TTL_S = 3600.0
 
 _robots_cache: dict[str, tuple[robots.RobotsParser, float]] = {}
 _domain_last_fetch: dict[str, float] = {}
@@ -67,7 +72,7 @@ def _fetch_robots_sync(robots_url: str) -> str | None:
     try:
         with httpx.Client(timeout=10, follow_redirects=True) as client:
             resp = client.get(robots_url, headers={"User-Agent": USER_AGENT})
-        return resp.text if resp.status_code < 400 else None
+        return resp.text if resp.status_code < HTTPStatus.BAD_REQUEST else None
     except httpx.HTTPError:
         return None
 
@@ -84,7 +89,7 @@ def _robots_allowed_sync(url: str) -> bool:
     parts = urlparse(url)
     robots_url = f"{parts.scheme}://{domain}/robots.txt"
     cached = _robots_cache.get(domain)
-    if cached and time.monotonic() - cached[1] < 3600:
+    if cached and time.monotonic() - cached[1] < ROBOTS_CACHE_TTL_S:
         rp = cached[0]
     else:
         body = _fetch_robots_sync(robots_url)
@@ -105,7 +110,7 @@ async def _fetch_page(url: str, cookies: dict[str, str] | None = None) -> str | 
         async with httpx.AsyncClient(follow_redirects=True, timeout=30) as client:
             agent = ARCHIVE_USER_AGENT if _domain(url) in ARCHIVE_HOSTS else USER_AGENT
             resp = await client.get(url, headers={"User-Agent": agent}, cookies=cookies)
-        if resp.status_code >= 400:
+        if resp.status_code >= HTTPStatus.BAD_REQUEST:
             return None
         return resp.text
     except httpx.HTTPError:
@@ -139,6 +144,7 @@ def _extract_text(html: str) -> str | None:
 
         return t2.extract(doc.summary())
     except Exception:
+        logger.debug("readability extraction failed", exc_info=True)
         return None
 
 
@@ -156,6 +162,7 @@ def _extract_page_meta(html: str) -> tuple[str | None, str | None]:
     try:
         meta = trafilatura.extract_metadata(html)
     except Exception:
+        logger.debug("page metadata extraction failed", exc_info=True)
         return None, None
     if meta is None:
         return None, None
@@ -456,6 +463,60 @@ async def _handle_page_video(
         await _finish_other_video(session, article, hint, blurb)
 
 
+async def _recover_page_metadata(article: Article, feed: Feed, html: str) -> bool:
+    """Backfill image/date from page metadata. Returns True when the date was recovered."""
+    page_image, _page_meta_date = await anyio.to_thread.run_sync(_extract_page_meta, html)
+    # Feeds without media enclosures still publish an og:image on the page;
+    # recover it here so the story gets a lead image (cluster backfills it).
+    if article.image_url is None:
+        article.image_url = page_image
+    # Newsletter articles start with the email's Date: header (delivery
+    # time). The page's real publication date is better — but ONLY when it
+    # comes from explicit metadata (og/article meta or JSON-LD). Guessed
+    # dates (URL paths, copyright years) would make stories sort randomly,
+    # so in any doubt the email date stays. RSS entries keep their
+    # feedparser date regardless — it is authoritative.
+    if feed.kind in ("mail", "saved"):
+        page_date = _explicit_page_date(html)
+        if page_date is not None and page_date != article.published_at:
+            article.published_at = page_date
+            return True
+    return False
+
+
+def _direct_candidate_outcome(candidate: str | None) -> tuple[str | None, str | None]:
+    """(accepted text, failure reason) for the text extracted from the direct page."""
+    if candidate and len(candidate) >= settings.fulltext_min_chars:
+        if not _looks_paywalled(candidate):
+            return candidate, None
+        return None, "paywall detected"
+    if candidate is not None:
+        return None, "extracted text too short"
+    return None, None
+
+
+async def _fetch_archive_text(article: Article) -> str | None:
+    """archive.is attempt (with per-URL failure cache); the text when usable."""
+    failed_at = _archive_failures.get(article.url)
+    cache_ok = failed_at is not None and (
+        time.time() - failed_at < settings.archive_failure_cache_hours * 3600
+    )
+    if cache_ok:
+        return None
+    archived = await _fetch_page(_archive_url(article.url))
+    if archived:
+        stripped = await anyio.to_thread.run_sync(_strip_archive_chrome, archived)
+        candidate = await anyio.to_thread.run_sync(_extract_text, stripped)
+        if (
+            candidate
+            and len(candidate) >= settings.fulltext_min_chars
+            and not _looks_paywalled(candidate)
+        ):
+            return candidate
+    _archive_failures[article.url] = time.time()
+    return None
+
+
 async def fetch_full_text(session: AsyncSession, article: Article, feed: Feed) -> None:
     """Run the fetch chain for one article; persist outcome immediately."""
     video_id = youtube.parse_video_id(article.url)
@@ -473,22 +534,7 @@ async def fetch_full_text(session: AsyncSession, article: Article, feed: Feed) -
     # 1. direct
     html = await _fetch_page(article.url, cookies=cookies)
     if html:
-        page_image, _page_meta_date = await anyio.to_thread.run_sync(_extract_page_meta, html)
-        # Feeds without media enclosures still publish an og:image on the page;
-        # recover it here so the story gets a lead image (cluster backfills it).
-        if article.image_url is None:
-            article.image_url = page_image
-        # Newsletter articles start with the email's Date: header (delivery
-        # time). The page's real publication date is better — but ONLY when it
-        # comes from explicit metadata (og/article meta or JSON-LD). Guessed
-        # dates (URL paths, copyright years) would make stories sort randomly,
-        # so in any doubt the email date stays. RSS entries keep their
-        # feedparser date regardless — it is authoritative.
-        if feed.kind in ("mail", "saved"):
-            page_date = _explicit_page_date(html)
-            if page_date is not None and page_date != article.published_at:
-                article.published_at = page_date
-                date_recovered = True
+        date_recovered = await _recover_page_metadata(article, feed, html)
         candidate = await anyio.to_thread.run_sync(_extract_text, html)
         # A page whose main content is a video (VIDEO_ARTICLES_PLAN): flag it, transcript when
         # possible. The page text is the blurb; paywalled text never is.
@@ -501,37 +547,17 @@ async def fetch_full_text(session: AsyncSession, article: Article, feed: Feed) -
                 session, article, hint, blurb or _plain_text(article.raw_content)
             )
             return
-        if candidate and len(candidate) >= settings.fulltext_min_chars:
-            if not _looks_paywalled(candidate):
-                text, path = candidate, "direct"
-            else:
-                reason = "paywall detected"
-        elif candidate is not None:
-            reason = "extracted text too short"
+        text, reason = _direct_candidate_outcome(candidate)
+        if text is not None:
+            path = "direct"
     else:
         reason = "blocked by robots.txt or site unreachable"
 
     # 2. archive.is (with per-URL failure cache)
     if text is None:
-        failed_at = _archive_failures.get(article.url)
-        cache_ok = failed_at is not None and (
-            time.time() - failed_at < settings.archive_failure_cache_hours * 3600
-        )
-        if not cache_ok:
-            archived = await _fetch_page(_archive_url(article.url))
-            if archived:
-                stripped = await anyio.to_thread.run_sync(_strip_archive_chrome, archived)
-                candidate = await anyio.to_thread.run_sync(_extract_text, stripped)
-                if (
-                    candidate
-                    and len(candidate) >= settings.fulltext_min_chars
-                    and not _looks_paywalled(candidate)
-                ):
-                    text, path = candidate, "archive.is"
-                else:
-                    _archive_failures[article.url] = time.time()
-            else:
-                _archive_failures[article.url] = time.time()
+        text = await _fetch_archive_text(article)
+        if text is not None:
+            path = "archive.is"
 
     # 3. fallback to RSS excerpt
     if text is None:
@@ -598,6 +624,7 @@ async def fetch_full_text_batch(feed_id: int, article_ids: list[int]) -> list[in
                     break
             except Exception as exc:
                 # isolate failures: leave the article 'fetched' for the sweep
+                logger.exception("fulltext fetch failed for article %s", article_id)
                 async for session in get_session():
                     await activity.emit(
                         session,

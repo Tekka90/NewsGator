@@ -1,7 +1,6 @@
 """Ops endpoints: health + stats."""
 
 import os
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,22 +28,38 @@ FEATURES = [
 STARTED_AT = datetime.now(UTC).isoformat(timespec="seconds")
 
 
+SHORT_SHA_LEN = 7
+
+
+def _head_sha(git_dir: Path) -> str | None:
+    """Resolve HEAD of a git directory (loose ref, then packed-refs) without spawning git."""
+    head = (git_dir / "HEAD").read_text().strip()
+    if not head.startswith("ref: "):
+        return head
+    ref = head[5:]
+    loose = git_dir / ref
+    if loose.is_file():
+        return loose.read_text().strip()
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text().splitlines():
+            sha, _, name = line.partition(" ")
+            if name == ref:
+                return sha
+    return None
+
+
 def _commit() -> str:
     """Build commit: GIT_COMMIT (containers) else the checkout's HEAD, else "unknown"."""
     if env := os.environ.get("GIT_COMMIT"):
         return env[:12]
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=True,
-        )
-        return out.stdout.strip() or "unknown"
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
+    for parent in Path(__file__).resolve().parents:
+        if (parent / ".git" / "HEAD").is_file():
+            try:
+                return (_head_sha(parent / ".git") or "unknown")[:SHORT_SHA_LEN]
+            except OSError:
+                return "unknown"
+    return "unknown"
 
 
 COMMIT = _commit()

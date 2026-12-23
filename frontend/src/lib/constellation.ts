@@ -1,5 +1,13 @@
 // Pure helpers for the Topic Radar constellation (no DOM, unit-tested).
 
+import { PERCENT } from './constants.ts';
+
+const FULL_TURN_DEGREES = 360;
+const HUE_SEXTANT_DEGREES = 60;
+const RGB_MAX = 255;
+const MAX_PITCH = 1.3;
+const HALF = 0.5;
+
 export const HUE_MIN = 140; // green
 export const HUE_MAX = 270; // violet
 
@@ -14,23 +22,23 @@ export const GROUP_LIGHT = 0.55;
 export const TINT_SPREAD = 36; // degrees of hue variation among the topics of one group
 
 /** CSS colour of a topic group: hsl(hue, 65%, 55%). */
-export const groupCss = (hue: number) => `hsl(${((hue % 360) + 360) % 360}, ${Math.round(GROUP_SAT * 100)}%, ${Math.round(GROUP_LIGHT * 100)}%)`;
+export const groupCss = (hue: number) => `hsl(${((hue % FULL_TURN_DEGREES) + FULL_TURN_DEGREES) % FULL_TURN_DEGREES}, ${Math.round(GROUP_SAT * PERCENT)}%, ${Math.round(GROUP_LIGHT * PERCENT)}%)`;
 
 /** Topic hue inside a group: the group hue, nudged by position so neighbours stay distinguishable. */
 export function tintHue(groupHue: number, pos: [number, number, number], spread = TINT_SPREAD): number {
-  const k = (hueFromPosition(pos) - HUE_MIN) / (HUE_MAX - HUE_MIN) - 0.5; // -0.5..0.5
-  return (((groupHue + k * spread) % 360) + 360) % 360;
+  const k = (hueFromPosition(pos) - HUE_MIN) / (HUE_MAX - HUE_MIN) - HALF; // -0.5..0.5
+  return (((groupHue + k * spread) % FULL_TURN_DEGREES) + FULL_TURN_DEGREES) % FULL_TURN_DEGREES;
 }
 
 /** h in degrees, s and l in 0..1 → [r, g, b] in 0..255. */
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  const hh = (((h % 360) + 360) % 360) / 60;
+  const hh = (((h % FULL_TURN_DEGREES) + FULL_TURN_DEGREES) % FULL_TURN_DEGREES) / HUE_SEXTANT_DEGREES;
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const x = c * (1 - Math.abs((hh % 2) - 1));
-  const [r, g, b] =
-    hh < 1 ? [c, x, 0] : hh < 2 ? [x, c, 0] : hh < 3 ? [0, c, x] : hh < 4 ? [0, x, c] : hh < 5 ? [x, 0, c] : [c, 0, x];
+  const sextants = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]];
+  const [r, g, b] = sextants[Math.floor(hh)] ?? sextants[sextants.length - 1];
   const m = l - c / 2;
-  return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+  return [(r + m) * RGB_MAX, (g + m) * RGB_MAX, (b + m) * RGB_MAX];
 }
 
 /** Flags the `n` highest scores (ties keep list order). */
@@ -114,7 +122,7 @@ export function declutterLabels(boxes: LabelBox[]): Set<number> {
 export function facingAngles(
   pos: [number, number, number],
   currentYaw: number,
-  maxPitch = 1.3
+  maxPitch = MAX_PITCH
 ): { yaw: number; pitch: number } {
   const [x, y, z] = pos;
   const turns = Math.PI * 2;

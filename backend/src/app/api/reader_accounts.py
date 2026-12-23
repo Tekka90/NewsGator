@@ -4,6 +4,8 @@ Scoped to the CURRENT user: every user connects their own reader account.
 Passwords and API keys are write-only — accepted on create/patch, never returned.
 """
 
+import logging
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -22,6 +24,8 @@ from app.services.readers.sync import (
     establish_reader_checkpoint,
     poll_reader_account,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/reader-accounts", tags=["readers"], dependencies=[Depends(current_user)]
@@ -168,6 +172,7 @@ async def test_account(
             await session.commit()
         return ReaderTestOut(ok=True, items_accessible=res.get("items_accessible", 0))
     except Exception as exc:
+        logger.warning("reader connection test failed", exc_info=True)
         error = str(exc)
         if isinstance(exc, (GReaderError, httpx.HTTPError)):
             error = await diagnose_login(

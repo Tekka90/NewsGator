@@ -70,7 +70,7 @@ export function isEmojiIcon(value: string): boolean {
   if (!value || Object.hasOwn(ICON_GLYPHS, value)) return false;
   const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const graphemes = [...seg.segment(value)];
-  return graphemes.length === 1 && /[^\u0000-\u007f]|[\u0023\u002a\u0030-\u0039]\uFE0F?\u20E3/u.test(value);
+  return graphemes.length === 1 && /[\u0080-\u{10ffff}]|[\u0023\u002a\u0030-\u0039]\uFE0F?\u20E3/u.test(value);
 }
 
 /** key → SVG, emoji → emoji, anything else → the generic filter icon (never throws). */

@@ -1,4 +1,3 @@
-// @ts-nocheck — runs under node:test (no @types/node in this project)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDuration, planPlayer, providerLabel, safeHttpUrl } from './video.ts';

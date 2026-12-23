@@ -5,7 +5,7 @@
   import { effectiveDisplay, presetLabel, visiblePresets } from '#lib/presets';
   import type { StoryPreset } from '#lib/types';
 
-  let {
+  const {
     presets,
     activeId,
     counts = {},
@@ -21,7 +21,7 @@
     label?: string;
   } = $props();
 
-  let shown = $derived(visiblePresets(presets, counts));
+  const shown = $derived(visiblePresets(presets, counts));
   let bar = $state<HTMLElement>();
 
   // keep the active pill visible when the bar scrolls horizontally

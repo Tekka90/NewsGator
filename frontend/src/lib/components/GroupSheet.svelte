@@ -5,7 +5,7 @@
   import { groupCss, radarStateBadges } from '#lib/constellation';
   import type { TopicDuration, TopicGroup, TopicMode, TopicPreview } from '#lib/types';
 
-  let {
+  const {
     group,
     onclose,
     onchange,
@@ -66,7 +66,7 @@
 <div class="sheet" role="dialog" aria-label={group.label}>
   <h3><span class="swatch" style:background={groupCss(group.hue)}></span>{group.label}</h3>
   <div class="statebadges">
-    {#each stateBadges as mode}
+    {#each stateBadges as mode (mode)}
       <span class="statebadge {mode}">
         {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
       </span>

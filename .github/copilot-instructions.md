@@ -117,6 +117,21 @@ kind, import/export, sharing behaviour) that is visible in the apps is not finis
 Knowledge files + `log.md` are updated and `swift test --filter AppHelp` passes in `Newsgator-Apple/NewsGatorCore`.
 State the bundle files touched in your completion summary, and pass this rule to every subagent you launch.
 
+## Quality gate (mandatory before declaring any task done)
+
+Run `scripts/quality.py` (`--fast` skips tests; `-v` shows findings). It runs ruff (complexity,
+magic values, security), mypy, vulture, semgrep (hardcoded URLs/models/languages), jscpd
+(duplication), ESLint, svelte-check, gitleaks, suppression counting and both test/coverage gates.
+Counts are ratcheted against `quality-baseline.json`: **no check may get worse**, and secrets,
+type errors and test/coverage failures must be zero. Rules:
+
+- Fix the code. Never loosen `pyproject.toml` / `eslint.config.js` / `scripts/quality/semgrep-rules.yml`,
+  never raise the baseline, and never add `# noqa`, `# type: ignore`, `eslint-disable`, `nosemgrep`
+  to silence a finding unless the user explicitly approves it. Suppressions are counted.
+- New code must add zero findings; when you touch a file, leave it with fewer findings than before.
+- After improving a count, run `scripts/quality.py --update-baseline` (it only ever lowers).
+- Report the gate output (before/after counts) in your final answer.
+
 ## Current status
 
 **All 8 milestones done** (2026-08-24): backend (FastAPI, SQLAlchemy async, Alembic

@@ -6,7 +6,7 @@
   import type { VideoProvider } from '#lib/types';
   import { t } from '#lib/i18n';
 
-  let {
+  const {
     videoId = null,
     provider = null,
     url = null,
@@ -95,7 +95,7 @@
     {/if}
   </div>
 {:else if fallbackHref}
-  <a class="openlink" href={fallbackHref} target="_blank" rel="noopener noreferrer" data-no-swipe>
+  <a class="openlink" href={fallbackHref} target="_blank" rel="external noopener noreferrer" data-no-swipe>
     ▶ {$t('video.openInBrowser')}
   </a>
 {/if}

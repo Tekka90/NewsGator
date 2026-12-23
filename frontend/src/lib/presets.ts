@@ -10,6 +10,7 @@ export const BUILTIN_IDS = ['all', 'unread', 'updated', 'saved', 'followed', 'hi
 export const MAX_LABEL = 40;
 export const MAX_QUERY = 200;
 export const MAX_PRESETS = 200;
+const MAX_AGE_DAYS = 3650;
 
 const BUILTIN_NAMES: Record<string, string> = {
   all: 'All',
@@ -34,17 +35,17 @@ export function emptyCriteria(): PresetCriteria {
   };
 }
 
-function builtin(
-  id: string,
-  icon: string,
-  status: PresetCriteria['status'],
-  sort: PresetSort,
-  order: PresetOrder,
-  position: number,
-  followedOnly = false,
-  hiddenOnly = false,
-  enabled = true
-): StoryPreset {
+interface BuiltinSpec {
+  status: PresetCriteria['status'];
+  sort: PresetSort;
+  order: PresetOrder;
+  followedOnly?: boolean;
+  hiddenOnly?: boolean;
+  enabled?: boolean;
+}
+
+function builtin(id: string, icon: string, position: number, spec: BuiltinSpec): StoryPreset {
+  const { status, sort, order, followedOnly = false, hiddenOnly = false, enabled = true } = spec;
   return {
     id,
     kind: 'builtin',
@@ -64,14 +65,15 @@ function builtin(
 
 /** Defaults used when the presets call fails; identical to the server defaults. */
 export function defaultPresets(): StoryPreset[] {
-  return [
-    builtin('all', 'list', 'any', 'published', 'desc', 0),
-    builtin('unread', 'circle-dot', 'unread', 'published', 'asc', 1),
-    builtin('updated', 'refresh', 'updated', 'sources', 'desc', 2),
-    builtin('saved', 'bookmark', 'saved', 'saved_at', 'desc', 3),
-    builtin('followed', 'scope', 'unread', 'published', 'asc', 4, true),
-    builtin('hidden', 'eye-off', 'any', 'updated', 'desc', 5, false, true, false)
+  const specs: [string, string, BuiltinSpec][] = [
+    ['all', 'list', { status: 'any', sort: 'published', order: 'desc' }],
+    ['unread', 'circle-dot', { status: 'unread', sort: 'published', order: 'asc' }],
+    ['updated', 'refresh', { status: 'updated', sort: 'sources', order: 'desc' }],
+    ['saved', 'bookmark', { status: 'saved', sort: 'saved_at', order: 'desc' }],
+    ['followed', 'scope', { status: 'unread', sort: 'published', order: 'asc', followedOnly: true }],
+    ['hidden', 'eye-off', { status: 'any', sort: 'updated', order: 'desc', hiddenOnly: true, enabled: false }]
   ];
+  return specs.map(([id, icon, spec], position) => builtin(id, icon, position, spec));
 }
 
 /** Display name: custom label, else the built-in's default name. */
@@ -128,7 +130,8 @@ export function isStatusOnly(p: StoryPreset): boolean {
     !c.category_ids.length &&
     !c.source_kinds.length &&
     !(c.query ?? '').trim() &&
-    c.max_age_days == null
+    c.max_age_days === null ||
+    c.max_age_days === undefined
   );
 }
 
@@ -251,21 +254,28 @@ export function toggleInList<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 }
 
+/** First blocking problem of a single preset (same rules as the server), or null. */
+function validatePreset(p: StoryPreset): string | null {
+  const label = (p.label ?? '').trim();
+  if (p.kind === 'custom' && (label.length < 1 || label.length > MAX_LABEL)) {
+    return `Every custom view needs a name (1–${MAX_LABEL} characters).`;
+  }
+  if (p.kind === 'builtin' && label.length > MAX_LABEL) return `Names are at most ${MAX_LABEL} characters.`;
+  if ((p.criteria.query ?? '').length > MAX_QUERY) return `Keywords are at most ${MAX_QUERY} characters.`;
+  const age = p.criteria.max_age_days;
+  if (age !== null && age !== undefined && (!Number.isInteger(age) || age < 1 || age > MAX_AGE_DAYS)) {
+    return `Maximum age must be between 1 and ${MAX_AGE_DAYS} days.`;
+  }
+  return null;
+}
+
 /** First blocking problem of a draft list (same rules as the server), or null. */
 export function validateDraft(list: StoryPreset[]): string | null {
   if (!list.some((p) => p.enabled)) return 'At least one view must stay enabled.';
   if (list.length > MAX_PRESETS) return `At most ${MAX_PRESETS} views.`;
   for (const p of list) {
-    const label = (p.label ?? '').trim();
-    if (p.kind === 'custom' && (label.length < 1 || label.length > MAX_LABEL)) {
-      return `Every custom view needs a name (1–${MAX_LABEL} characters).`;
-    }
-    if (p.kind === 'builtin' && label.length > MAX_LABEL) return `Names are at most ${MAX_LABEL} characters.`;
-    if ((p.criteria.query ?? '').length > MAX_QUERY) return `Keywords are at most ${MAX_QUERY} characters.`;
-    const age = p.criteria.max_age_days;
-    if (age != null && (!Number.isInteger(age) || age < 1 || age > 3650)) {
-      return 'Maximum age must be between 1 and 3650 days.';
-    }
+    const problem = validatePreset(p);
+    if (problem) return problem;
   }
   return null;
 }

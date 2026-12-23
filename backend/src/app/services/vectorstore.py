@@ -5,13 +5,16 @@ zero-ops) or external Qdrant behind the same interface. Never import
 backend-specific vector code in pipeline modules.
 """
 
+import logging
 from typing import Protocol
 
 import numpy as np
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Embedding dimension is tied to EMBED_MODEL (bge-m3 / e5-large → 1024).
 EMBED_DIM = 1024
@@ -124,6 +127,7 @@ class SqliteVecStore:
         try:
             return await self._centroids_from_chunks(story_ids)
         except Exception:
+            logger.debug("vec0 chunk read failed; falling back to point lookups", exc_info=True)
             out: dict[int, list[float]] = {}
             for sid in story_ids:
                 vec = await self.get_story_centroid(sid)
@@ -135,13 +139,12 @@ class SqliteVecStore:
         placements: dict[int, list[tuple[int, int]]] = {}
         for i in range(0, len(story_ids), 500):
             ids = story_ids[i : i + 500]
-            marks = ",".join(f":i{n}" for n in range(len(ids)))
             rows = await self.session.execute(
                 text(
                     "SELECT rowid, chunk_id, chunk_offset FROM vec_story_rowids "
-                    f"WHERE rowid IN ({marks})"
-                ),
-                {f"i{n}": sid for n, sid in enumerate(ids)},
+                    "WHERE rowid IN :ids"
+                ).bindparams(bindparam("ids", expanding=True)),
+                {"ids": ids},
             )
             for rowid, chunk_id, offset in rows:
                 placements.setdefault(int(chunk_id), []).append((int(rowid), int(offset)))
@@ -222,8 +225,12 @@ class InMemoryVectorStore:
         self.centroids.pop(story_id, None)
 
 
+class _StoreHolder:
+    store: VectorStore | None = None
+
+
 # Process-wide store instance (set during app startup).
-_store: VectorStore | None = None
+_holder = _StoreHolder()
 
 
 async def init_vector_store(session: AsyncSession | None = None) -> VectorStore:
@@ -233,7 +240,6 @@ async def init_vector_store(session: AsyncSession | None = None) -> VectorStore:
     GUI-set VECTOR_BACKEND takes effect. Qdrant collections are created here;
     sqlite-vec tables are created by _ensure_schema_and_seed (sync connection).
     """
-    global _store
     if settings.vector_backend == "qdrant":
         from app.services.qdrant_store import QdrantVectorStore
 
@@ -243,35 +249,37 @@ async def init_vector_store(session: AsyncSession | None = None) -> VectorStore:
         except Exception:
             # Qdrant configured but unreachable — degrade to in-memory so the
             # pipeline keeps running instead of throwing on every article.
-            _store = InMemoryVectorStore()
+            logger.exception("Qdrant unreachable; falling back to in-memory vector store")
+            _holder.store = InMemoryVectorStore()
             raise
-        _store = store
-        return _store
+        _holder.store = store
+        return store
     if settings.vector_backend == "sqlite_vec" and session is not None:
-        # sqlite-vec runs on the caller's DB session — do NOT cache it in _store:
+        # sqlite-vec runs on the caller's DB session — do NOT cache it in the holder:
         # the startup session closes, and per-op callers must bind a live session.
         sqlite_store = SqliteVecStore(session)
         await sqlite_store.ensure_tables()
         return sqlite_store
-    _store = InMemoryVectorStore()
-    return _store
+    memory_store = InMemoryVectorStore()
+    _holder.store = memory_store
+    return memory_store
 
 
 def get_vector_store(session: AsyncSession | None = None) -> VectorStore:
-    global _store
-    if _store is not None:
-        return _store
+    if _holder.store is not None:
+        return _holder.store
     if settings.vector_backend == "qdrant":
         from app.services.qdrant_store import QdrantVectorStore
 
-        _store = QdrantVectorStore()
-        return _store
+        qdrant_store = QdrantVectorStore()
+        _holder.store = qdrant_store
+        return qdrant_store
     if settings.vector_backend == "sqlite_vec" and session is not None:
         return SqliteVecStore(session)
-    _store = InMemoryVectorStore()
-    return _store
+    memory_store = InMemoryVectorStore()
+    _holder.store = memory_store
+    return memory_store
 
 
 def set_vector_store(store: VectorStore) -> None:
-    global _store
-    _store = store
+    _holder.store = store

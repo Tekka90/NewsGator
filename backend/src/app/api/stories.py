@@ -3,8 +3,9 @@ manual merge/move (logged as labeled pairs — invariant 9)."""
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict, Unpack
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -240,13 +241,14 @@ def _source_hosts(rows: Iterable[tuple[int | None, str]]) -> dict[int, list[str]
         if host.startswith("www."):
             host = host[4:]
         per_story = hosts.setdefault(story_id, [])
-        if host and host not in per_story and len(per_story) < 5:
+        if host and host not in per_story and len(per_story) < _MAX_HOSTS_PER_STORY:
             per_story.append(host)
     return hosts
 
 
 # SQLite caps bound parameters per statement; larger id sets are queried in chunks.
 _ID_CHUNK = 500
+_MAX_HOSTS_PER_STORY = 5
 
 
 async def _shared_links(session: AsyncSession, story_ids: list[int]) -> dict[int, str]:
@@ -427,23 +429,30 @@ def _flag_conditions(
     return conditions
 
 
+class _StoryQuery(TypedDict):
+    filter: Required[str]
+    saved: Required[bool]
+    category: Required[str | None]
+    sort: Required[str]
+    reverse: Required[bool]
+    since: Required[datetime | None]
+    extra: NotRequired[Sequence[ColumnElement[bool]]]
+    ignored: NotRequired[str]
+
+
 def _filtered_stories(
     user: User,
     feed_ids: set[int],
-    *,
-    filter: str,
-    saved: bool,
-    category: str | None,
-    sort: str,
-    reverse: bool,
-    since: datetime | None,
-    extra: Sequence[ColumnElement[bool]] = (),
-    ignored: str = "hide",
+    **options: Unpack[_StoryQuery],
 ) -> Select[Any]:
     """Visible stories of the user, filtered and ordered (published, sources, ...), in SQL.
 
     ``extra`` are additional AND conditions (preset criteria, feed sets); ``sort="saved_at"``
     orders by the user's save time (never-saved stories count as the smallest value)."""
+    filter, saved, category = options["filter"], options["saved"], options["category"]
+    sort, reverse, since = options["sort"], options["reverse"], options["since"]
+    extra = options.get("extra", ())
+    ignored = options.get("ignored", "hide")
     visible = select(Article.story_id).where(
         Article.feed_id.in_(feed_ids), Article.story_id.is_not(None)
     )
@@ -580,58 +589,152 @@ async def _page_items(session: AsyncSession, user: User, page: list[Story]) -> l
     return await _story_items(session, user, page, states, stats)
 
 
-@router.get("")
-async def list_stories(
-    filter: str = Query(default="all", pattern="^(all|unread|updated)$"),
-    saved: bool = False,
-    category: str | None = None,
-    # only stories having at least one source article from this feed
-    feed: int | None = None,
-    # same, for several feeds (repeatable; OR within the list, AND with `feed`)
-    feed_ids: list[int] = Query(default=[]),
-    # apply a stored preset's criteria + sort + order; explicit sort/order replace the
-    # preset's, feed/feed_ids/category/filter/saved/since are ANDed on top. 404 if the
-    # preset is unknown or disabled.
-    preset: str | None = None,
-    sort: str | None = Query(default=None, pattern="^(updated|published|sources|saved_at)$"),
-    order: str | None = Query(default=None, pattern="^(asc|desc)$"),
-    # only stories with source articles published (else fetched) at or after this instant;
-    # with sort=sources the ranking counts only those recent sources
-    since: datetime | None = None,
-    # optional paging, applied after filtering and sorting; omitted = the full list
-    limit: int | None = Query(default=None, ge=1),
-    offset: int = Query(default=0, ge=0),
-    # drop the read-status criterion (an `unread` filter/preset status becomes `all`) so
-    # already-read stories stay reachable; every other criterion still applies
-    include_read: bool = False,
-    # cursor paging over the final ordering (needs `limit`): the `limit` stories right
-    # before / after this story, in display order. Offsets shift as stories get read;
-    # a story id does not. Empty when the story is not part of the list.
-    before: int | None = Query(default=None, ge=1),
-    after: int | None = Query(default=None, ge=1),
-    # Topic Radar: stories muted by a topic rule are hidden by default;
-    # `include` shows them with `ignored: true`, `only` lists just those
-    ignored: str = Query(default="hide", pattern="^(hide|include|only)$"),
-    # Topic Radar: only stories matching one of the user's followed topics
-    followed: bool = False,
-    user: User = Depends(current_user),
-    session: AsyncSession = Depends(get_session),
-) -> list[StoryListItem]:
+def _check_cursor_params(before: int | None, after: int | None, limit: int | None) -> None:
     if before is not None and after is not None:
         raise HTTPException(422, "Use either before or after")
     if (before is not None or after is not None) and limit is None:
         raise HTTPException(422, "Cursor paging needs a limit")
+
+
+def _stored_preset(
+    user: User, preset: str | None, user_feed_ids: set[int]
+) -> dict[str, Any] | None:
+    """The enabled preset requested by id, or 404; None when no preset was requested."""
+    if preset is None:
+        return None
+    presets = presets_svc.visible_presets(
+        presets_svc.load_presets(user.story_presets), user_feed_ids
+    )
+    stored: dict[str, Any] | None = next(
+        (p for p in presets if p["id"] == preset and p["enabled"]), None
+    )
+    if stored is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Preset not found")
+    return stored
+
+
+async def _cursor_ids(
+    session: AsyncSession, query: Select[Any], cursor: int, limit: int, *, backwards: bool
+) -> list[int] | None:
+    """The `limit` story ids right before / after the cursor story, in display order.
+
+    None when the cursor story is not part of the list."""
+    ordered_ids = list((await session.scalars(query.with_only_columns(Story.id))).all())
+    if cursor not in ordered_ids:
+        return None
+    at = ordered_ids.index(cursor)
+    if backwards:
+        return ordered_ids[max(0, at - limit) : at]
+    return ordered_ids[at + 1 : at + 1 + limit]
+
+
+async def _items_by_ids(
+    session: AsyncSession, user: User, ids: list[int]
+) -> list[StoryListItem]:
+    found = (await session.scalars(select(Story).where(Story.id.in_(ids)))).all()
+    rows = {s.id: s for s in found}
+    return await _page_items(session, user, [rows[i] for i in ids if i in rows])
+
+
+async def _preset_conditions(
+    session: AsyncSession,
+    user: User,
+    stored: dict[str, Any],
+    user_feed_ids: set[int],
+    include_read: bool,
+) -> list[ColumnElement[bool]] | None:
+    """SQL conditions of a preset's criteria; None when they can never match."""
+    criteria = stored["criteria"]
+    if include_read and criteria["status"] == "unread":
+        criteria = {**criteria, "status": "all"}
+    kinds = await _feed_source_kinds(session, user_feed_ids) if criteria["source_kinds"] else {}
+    return _criteria_conditions(criteria, kinds, utcnow(), user.id)
+
+
+def _request_conditions(
+    user: User, user_feed_ids: set[int], followed: bool, feed_ids: list[int]
+) -> list[ColumnElement[bool]] | None:
+    """Conditions of the `followed` / `feed_ids` params; None when they can never match."""
+    extra: list[ColumnElement[bool]] = []
+    if followed:
+        extra.append(_followed_sql(user.id))
+    if feed_ids:
+        visible_requested = [f for f in feed_ids if f in user_feed_ids]
+        if not visible_requested:
+            return None
+        extra.append(_stories_of_feeds(visible_requested))
+    return extra
+
+
+def _apply_paging(query: Select[Any], limit: int | None, offset: int) -> Select[Any]:
+    if limit is not None:
+        query = query.limit(limit)
+    if offset:
+        query = query.offset(offset) if limit is not None else query.limit(-1).offset(offset)
+    return query
+
+
+@dataclass
+class StoryFilters:
+    """Filter query parameters shared by the story list and its facets."""
+
+    filter: Annotated[str, Query(pattern="^(all|unread|updated)$")] = "all"
+    saved: bool = False
+    category: str | None = None
+    # only stories having at least one source article from this feed
+    feed: int | None = None
+
+
+@dataclass
+class StoryListOptions:
+    """Story-list query parameters beyond the shared filters: scope, ordering, paging."""
+
+    # same as `feed`, for several feeds (repeatable; OR within the list, AND with `feed`)
+    feed_ids: Annotated[list[int] | None, Query()] = None
+    # apply a stored preset's criteria + sort + order; explicit sort/order replace the
+    # preset's, feed/feed_ids/category/filter/saved/since are ANDed on top. 404 if the
+    # preset is unknown or disabled.
+    preset: str | None = None
+    sort: Annotated[str | None, Query(pattern="^(updated|published|sources|saved_at)$")] = None
+    order: Annotated[str | None, Query(pattern="^(asc|desc)$")] = None
+    # only stories with source articles published (else fetched) at or after this instant;
+    # with sort=sources the ranking counts only those recent sources
+    since: datetime | None = None
+    # optional paging, applied after filtering and sorting; omitted = the full list
+    limit: Annotated[int | None, Query(ge=1)] = None
+    offset: Annotated[int, Query(ge=0)] = 0
+    # drop the read-status criterion (an `unread` filter/preset status becomes `all`) so
+    # already-read stories stay reachable; every other criterion still applies
+    include_read: bool = False
+    # cursor paging over the final ordering (needs `limit`): the `limit` stories right
+    # before / after this story, in display order. Offsets shift as stories get read;
+    # a story id does not. Empty when the story is not part of the list.
+    before: Annotated[int | None, Query(ge=1)] = None
+    after: Annotated[int | None, Query(ge=1)] = None
+    # Topic Radar: stories muted by a topic rule are hidden by default;
+    # `include` shows them with `ignored: true`, `only` lists just those
+    ignored: Annotated[str, Query(pattern="^(hide|include|only)$")] = "hide"
+    # Topic Radar: only stories matching one of the user's followed topics
+    followed: bool = False
+
+
+@router.get("")
+async def list_stories(
+    filters: StoryFilters = Depends(),
+    options: StoryListOptions = Depends(),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[StoryListItem]:
+    filter, saved, category, feed = filters.filter, filters.saved, filters.category, filters.feed
+    feed_ids, preset, since = options.feed_ids or [], options.preset, options.since
+    include_read, ignored, followed = options.include_read, options.ignored, options.followed
+    sort, order, limit, offset = options.sort, options.order, options.limit, options.offset
+    before, after = options.before, options.after
+    _check_cursor_params(before, after, limit)
     if include_read and filter == "unread":
         filter = "all"
     user_feed_ids = await _user_feed_ids(session, user)
-    stored: dict[str, Any] | None = None
-    if preset is not None:
-        presets = presets_svc.visible_presets(
-            presets_svc.load_presets(user.story_presets), user_feed_ids
-        )
-        stored = next((p for p in presets if p["id"] == preset and p["enabled"]), None)
-        if stored is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Preset not found")
+    stored = _stored_preset(user, preset, user_feed_ids)
     sort = sort or (stored["sort"] if stored else "published")
     order = order or (stored["order"] if stored else "asc")
     if not user_feed_ids:
@@ -641,25 +744,16 @@ async def list_stories(
 
     extra: list[ColumnElement[bool]] = []
     if stored is not None:
-        criteria = stored["criteria"]
-        if include_read and criteria["status"] == "unread":
-            criteria = {**criteria, "status": "all"}
-        kinds = (
-            await _feed_source_kinds(session, user_feed_ids) if criteria["source_kinds"] else {}
-        )
-        conditions = _criteria_conditions(criteria, kinds, utcnow(), user.id)
+        conditions = await _preset_conditions(session, user, stored, user_feed_ids, include_read)
         if conditions is None:
             return []
         extra.extend(conditions)
-        if criteria.get("hidden_only"):
+        if stored["criteria"].get("hidden_only"):
             ignored = "only"
-    if followed:
-        extra.append(_followed_sql(user.id))
-    if feed_ids:
-        visible_requested = [f for f in feed_ids if f in user_feed_ids]
-        if not visible_requested:
-            return []
-        extra.append(_stories_of_feeds(visible_requested))
+    requested = _request_conditions(user, user_feed_ids, followed, feed_ids)
+    if requested is None:
+        return []
+    extra.extend(requested)
 
     query = _filtered_stories(
         user,
@@ -675,20 +769,9 @@ async def list_stories(
     )
     cursor = before if before is not None else after
     if cursor is not None and limit is not None:
-        ordered_ids = list((await session.scalars(query.with_only_columns(Story.id))).all())
-        if cursor not in ordered_ids:
-            return []
-        at = ordered_ids.index(cursor)
-        ids = ordered_ids[max(0, at - limit) : at] if before is not None else (
-            ordered_ids[at + 1 : at + 1 + limit]
-        )
-        found = (await session.scalars(select(Story).where(Story.id.in_(ids)))).all()
-        rows = {s.id: s for s in found}
-        return await _page_items(session, user, [rows[i] for i in ids if i in rows])
-    if limit is not None:
-        query = query.limit(limit)
-    if offset:
-        query = query.offset(offset) if limit is not None else query.limit(-1).offset(offset)
+        ids = await _cursor_ids(session, query, cursor, limit, backwards=before is not None)
+        return [] if ids is None else await _items_by_ids(session, user, ids)
+    query = _apply_paging(query, limit, offset)
     page = list((await session.scalars(query)).all())
     return await _page_items(session, user, page)
 
@@ -762,8 +845,7 @@ async def widget_snapshot(
     ).all():
         if story_id in ids:
             first[story_id] = (count, earliest)
-    recent: dict[int, int] = {}
-    for story_id, count in (
+    recent_count_rows = (
         await session.execute(
             select(Article.story_id, func.count(Article.id))
             .where(
@@ -772,9 +854,8 @@ async def widget_snapshot(
             )
             .group_by(Article.story_id)
         )
-    ).all():
-        if story_id in ids:
-            recent[story_id] = count
+    ).all()
+    recent: dict[int, int] = {sid: count for sid, count in recent_count_rows if sid in ids}
 
     def published_key(row: Any) -> datetime:
         earliest = first.get(row[0], (0, None))[1]
@@ -1010,10 +1091,7 @@ class StoryFacetsOut(BaseModel):
 
 @router.get("/facets")
 async def story_facets(
-    filter: str = Query(default="all", pattern="^(all|unread|updated)$"),
-    saved: bool = False,
-    category: str | None = None,
-    feed: int | None = None,
+    filters: StoryFilters = Depends(),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> StoryFacetsOut:
@@ -1022,6 +1100,7 @@ async def story_facets(
     Category counts honour the selected feed and feed counts honour the selected
     category, so every menu entry shows what picking it would return.
     """
+    filter, saved, category, feed = filters.filter, filters.saved, filters.category, filters.feed
     empty = StoryFacetsOut(categories=[], feeds=[])
     user_feed_ids = await _user_feed_ids(session, user)
     if not user_feed_ids:
@@ -1926,7 +2005,7 @@ async def move_article(
     if await session.scalar(select(Article.id).where(Article.story_id == target.id).limit(1)):
         await _require_visible_story(session, user, target.id)
     if article.story_id is not None and article.story_id != target.id:
-        # correction: "this article does NOT belong to its old story"
+        # Correction: the article does NOT belong to its old story.
         session.add(
             OverridePair(article_id=article.id, story_id=article.story_id, label="different")
         )

@@ -27,8 +27,8 @@ async def engine_url(tmp_path, monkeypatch) -> AsyncIterator[str]:
     # so run them as a non-test environment (restored by monkeypatch afterwards).
     monkeypatch.setattr(settings, "environment", "migration-test")
     yield url
-    if db._engine is not None:
-        await db._engine.dispose()
+    if db._state.engine is not None:
+        await db._state.engine.dispose()
 
 
 def _version(path: Path) -> str | None:

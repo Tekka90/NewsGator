@@ -1,9 +1,16 @@
 <script lang="ts">
+  import { SvelteMap } from 'svelte/reactivity';
   import { onMount } from 'svelte';
   import { api } from '#lib/api';
   import { currentUser } from '#lib/stores';
   import type { UsageByFeed, UsageDailyRow, UsageSummary } from '#lib/types';
   import { t, fmt, tNow } from '#lib/i18n';
+  import { PERCENT, USAGE_DAYS } from '#lib/constants';
+
+  const TOKENS_PER_MILLION = 1_000_000;
+  const TEN_THOUSAND = 10_000;
+  const THOUSAND = 1_000;
+  const MIN_DISPLAY_COST = 0.01;
 
   let summaries = $state<Partial<Record<'day' | 'month' | 'all', UsageSummary>>>({});
   let dailyRows = $state<UsageDailyRow[]>([]);
@@ -31,7 +38,7 @@
         api.usage.summary('day'),
         api.usage.summary('month'),
         api.usage.summary('all'),
-        api.usage.daily(90),
+        api.usage.daily(USAGE_DAYS),
         api.usage.byFeed()
       ]);
       summaries = { day, month, all };
@@ -66,23 +73,23 @@
       .filter((k) => k.endpoint === 'embed')
       .reduce((a, k) => a + k.prompt_tokens, 0);
     return (
-      (chatIn * num(priceInput) + chatOut * num(priceOutput) + embedTok * num(priceEmbed)) / 1e6
+      (chatIn * num(priceInput) + chatOut * num(priceOutput) + embedTok * num(priceEmbed)) / TOKENS_PER_MILLION
     );
   }
 
-  let short = $derived.by(() => {
+  const short = $derived.by(() => {
     const f = $fmt;
     return (n: number | null | undefined): string => {
       if (n === null || n === undefined) return '—';
-      if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
-      if (n >= 10_000) return (n / 1_000).toFixed(1) + 'k';
+      if (n >= TOKENS_PER_MILLION) return (n / TOKENS_PER_MILLION).toFixed(2) + 'M';
+      if (n >= TEN_THOUSAND) return (n / THOUSAND).toFixed(1) + 'k';
       return f.number(n);
     };
   });
 
   function fmtCost(c: number | null): string {
     if (c === null) return '—';
-    return c < 0.01 && c > 0 ? '<$0.01' : '$' + c.toFixed(2);
+    return c < MIN_DISPLAY_COST && c > 0 ? '<$0.01' : '$' + c.toFixed(2);
   }
 
   const KIND_KEYS = new Set([
@@ -92,19 +99,19 @@
   const kindLabel = (k: string) => (KIND_KEYS.has(k) ? $t(`usage.kind_${k}`) : k);
 
   // Daily chart: total tokens per UTC day (all kinds summed), CSS bars.
-  let chart = $derived.by(() => {
-    const perDay = new Map<string, number>();
+  const chart = $derived.by(() => {
+    const perDay = new SvelteMap<string, number>();
     for (const r of dailyRows) {
       perDay.set(r.day, (perDay.get(r.day) ?? 0) + r.total_tokens);
     }
     const days = [...perDay.entries()].sort(([a], [b]) => a.localeCompare(b));
     const max = Math.max(1, ...days.map(([, v]) => v));
-    return days.map(([day, tokens]) => ({ day, tokens, pct: (100 * tokens) / max }));
+    return days.map(([day, tokens]) => ({ day, tokens, pct: (PERCENT * tokens) / max }));
   });
 
   const periods = ['day', 'month', 'all'] as const;
 
-  let estimatedShare = $derived.by(() => {
+  const estimatedShare = $derived.by(() => {
     const t = summaries.all?.totals;
     return t && t.calls > 0 ? t.estimated_calls / t.calls : 0;
   });
@@ -121,7 +128,7 @@
 
   {#if estimatedShare > 0}
     <p class="warn">
-      {$t('usage.warnPre', { pct: (estimatedShare * 100).toFixed(0) })} <strong>{$t('usage.warnEstimated')}</strong>
+      {$t('usage.warnPre', { pct: (estimatedShare * PERCENT).toFixed(0) })} <strong>{$t('usage.warnEstimated')}</strong>
       {$t('usage.warnMid')} <code>usage</code>
       {$t('usage.warnPost')}
     </p>
@@ -158,7 +165,7 @@
     {/each}
   </div>
 
-  <h2>{$t('usage.tokensPerDay')} <span class="muted">{$t('usage.chartHint', { count: Math.min(90, chart.length) })}</span></h2>
+  <h2>{$t('usage.tokensPerDay')} <span class="muted">{$t('usage.chartHint', { count: Math.min(USAGE_DAYS, chart.length) })}</span></h2>
   {#if chart.length}
     <div class="chart">
       {#each chart as c (c.day)}

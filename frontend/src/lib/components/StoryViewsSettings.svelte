@@ -22,6 +22,7 @@
     validateDraft
   } from '#lib/presets';
   import type { Feed, PresetSourceKind, PresetsDoc, StoryPreset } from '#lib/types';
+  import { ICON_SIZE_LG, ICON_SIZE_MD } from '#lib/constants';
 
   const KIND_KEYS: Record<PresetSourceKind, string> = {
     rss: 'views.kindRss',
@@ -54,10 +55,10 @@
   let emojiText = $state('');
   let emojiError = $state(false);
 
-  let ordered = $derived(sortedPresets(draft));
-  let editing = $derived(ordered.find((p) => p.id === editingId) ?? null);
-  let dirty = $derived(snapshot() !== baseline);
-  let known = $derived(new Set(feeds.map((f) => f.id)));
+  const ordered = $derived(sortedPresets(draft));
+  const editing = $derived(ordered.find((p) => p.id === editingId) ?? null);
+  const dirty = $derived(snapshot() !== baseline);
+  const known = $derived(new Set(feeds.map((f) => f.id)));
 
   function snapshot(): string {
     return JSON.stringify({ p: normalizeForSave($state.snapshot(draft) as StoryPreset[]), compact });
@@ -196,7 +197,7 @@
               ondragstart={(e) => { dragFrom = i; e.dataTransfer?.setData('text/plain', p.id); }}
               ondragend={() => (dragFrom = dragOver = null)}
             >⠿</span>
-            <span class="glyph"><PresetIcon icon={p.icon} size={16} /></span>
+            <span class="glyph"><PresetIcon icon={p.icon} size={ICON_SIZE_MD} /></span>
             <span class="vname">
               {p.kind === 'builtin' && !p.label
                 ? (p.id === 'followed' ? $t('presetbar.followed') : p.id === 'hidden' ? $t('presetbar.hidden') : presetLabel(p))
@@ -231,7 +232,7 @@
                 <div class="icons" role="group" aria-label={$t('views.icon')}>
                   {#each ICON_KEYS as key (key)}
                     <button type="button" class="ico" class:sel={e.icon === key} aria-pressed={e.icon === key} aria-label={key} title={key} onclick={() => (e.icon = key)}>
-                      <PresetIcon icon={key} size={18} />
+                      <PresetIcon icon={key} size={ICON_SIZE_LG} />
                     </button>
                   {/each}
                 </div>

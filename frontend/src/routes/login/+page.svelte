@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { api, authHeaders, getToken } from '#lib/api';
   import { currentUser } from '#lib/stores';
   import { t, tNow, setLocale } from '#lib/i18n';
@@ -15,7 +16,7 @@
   // password again (iOS PWAs can relaunch on the stale /login route).
   onMount(async () => {
     const stored = !!getToken();
-    let server = '';
+    let server: string;
     let valid = false;
     try {
       const r = await fetch('/api/auth/session-debug', {
@@ -37,7 +38,7 @@
         /* fall through to login form */
       }
       if ($currentUser) {
-        await goto('/');
+        await goto(resolve('/'));
         return;
       }
     }
@@ -50,7 +51,7 @@
       const user = await api.login(username, password);
       $currentUser = user;
       await setLocale(user.ui_language);
-      await goto('/');
+      await goto(resolve('/'));
     } catch (err) {
       error = err instanceof Error ? err.message : tNow('auth.loginFailed');
     }

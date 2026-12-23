@@ -11,6 +11,8 @@ Both LLM seams (_embed_query, _answer) are module-level for monkeypatching in
 tests, like the other services.
 """
 
+import logging
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -21,6 +23,10 @@ from app.core.config import settings
 from app.models import Article, ChatMessage, Story, UserFeed
 from app.services import activity, llm_budget, llm_client, llmtrace, prompts, usage
 from app.services.vectorstore import cosine_similarity, get_vector_store
+
+logger = logging.getLogger(__name__)
+
+MAX_HOSTS_PER_STORY = 5
 
 
 class ChatError(RuntimeError):
@@ -106,56 +112,14 @@ async def _source_hosts(session: AsyncSession, story_ids: list[int]) -> dict[int
         if not host:
             continue
         lst = hosts.setdefault(sid, [])
-        if host not in lst and len(lst) < 5:
+        if host not in lst and len(lst) < MAX_HOSTS_PER_STORY:
             lst.append(host)
     return hosts
 
 
-async def ask(
-    session: AsyncSession,
-    question: str,
-    *,
-    user_id: int,
-    username: str,
-) -> dict[str, Any]:
-    """Answer `question` from the story archive. Emits chat_query activity events
-    and records usage (chat_embed / chat_answer). Raises ChatError on failure."""
-    if not is_enabled():
-        raise ChatError("Chat is disabled")
-    question = question.strip()
-    if not question:
-        raise ChatError("Empty question")
-
-    await activity.emit(
-        session,
-        "chat",
-        "chat_query",
-        {"phase": "start", "user": username, "question": question[:200]},
-    )
-    await session.commit()
-
-    # 1. Embed the question (same model as articles — invariant 2)
-    vectors = await _embed_query(question)
-    usage.record(
-        session,
-        "chat_embed",
-        endpoint=settings.embed_base_url or settings.llm_base_url,
-        model=settings.embed_model,
-        latency_ms=0,
-        prompt_chars=len(question),
-    )
-    if not vectors or not vectors[0]:
-        await activity.emit(
-            session, "chat", "chat_query", {"phase": "failed", "reason": "embed"},
-            level="error",
-        )
-        await session.commit()
-        raise ChatError("Embedding failed")
-
-    # 2. Retrieve
-    stories, _order, sims = await _retrieve(session, vectors[0], user_id=user_id)
-
-    # 3. Answer (grounded)
+async def _grounded_answer(
+    session: AsyncSession, question: str, stories: list[Story]
+) -> tuple[str, int, list[int]]:
     latency_ms = 0
     cited_ids: list[int] = []
     if not stories:
@@ -216,6 +180,55 @@ async def ask(
             prompt_chars=len(system) + len(user_prompt),
             completion_chars=len(answer),
         )
+    return answer, latency_ms, cited_ids
+
+
+async def ask(
+    session: AsyncSession,
+    question: str,
+    *,
+    user_id: int,
+    username: str,
+) -> dict[str, Any]:
+    """Answer `question` from the story archive. Emits chat_query activity events
+    and records usage (chat_embed / chat_answer). Raises ChatError on failure."""
+    if not is_enabled():
+        raise ChatError("Chat is disabled")
+    question = question.strip()
+    if not question:
+        raise ChatError("Empty question")
+
+    await activity.emit(
+        session,
+        "chat",
+        "chat_query",
+        {"phase": "start", "user": username, "question": question[:200]},
+    )
+    await session.commit()
+
+    # 1. Embed the question (same model as articles — invariant 2)
+    vectors = await _embed_query(question)
+    usage.record(
+        session,
+        "chat_embed",
+        endpoint=settings.embed_base_url or settings.llm_base_url,
+        model=settings.embed_model,
+        latency_ms=0,
+        prompt_chars=len(question),
+    )
+    if not vectors or not vectors[0]:
+        await activity.emit(
+            session, "chat", "chat_query", {"phase": "failed", "reason": "embed"},
+            level="error",
+        )
+        await session.commit()
+        raise ChatError("Embedding failed")
+
+    # 2. Retrieve
+    stories, _order, sims = await _retrieve(session, vectors[0], user_id=user_id)
+
+    # 3. Answer (grounded)
+    answer, latency_ms, cited_ids = await _grounded_answer(session, question, stories)
 
     # 4. Citations: cited stories first, then the rest of the retrieved set
     ordered = stories if not cited_ids else sorted(
@@ -249,8 +262,11 @@ async def ask(
         },
     )
     await session.commit()
-    _persist_turn(session, user_id=user_id, question=question,
-                  answer=answer, stories=out_stories, latency_ms=latency_ms)
+    _persist_turn(
+        session,
+        _Turn(question=question, answer=answer, stories=out_stories, latency_ms=latency_ms),
+        user_id=user_id,
+    )
     await session.commit()
     return {
         "answer": answer,
@@ -259,15 +275,15 @@ async def ask(
     }
 
 
-def _persist_turn(
-    session: AsyncSession,
-    *,
-    user_id: int,
-    question: str,
-    answer: str,
-    stories: list[dict[str, Any]],
-    latency_ms: int,
-) -> None:
+@dataclass(frozen=True)
+class _Turn:
+    question: str
+    answer: str
+    stories: list[dict[str, Any]]
+    latency_ms: int
+
+
+def _persist_turn(session: AsyncSession, turn: _Turn, *, user_id: int) -> None:
     """Append the user question + assistant answer to server-side history so it
     follows the user across devices. Caller commits. Never raises — history
     must not break the answer path."""
@@ -275,19 +291,19 @@ def _persist_turn(
 
     try:
         session.add(
-            ChatMessage(user_id=user_id, role="user", content=question)
+            ChatMessage(user_id=user_id, role="user", content=turn.question)
         )
         session.add(
             ChatMessage(
                 user_id=user_id,
                 role="assistant",
-                content=answer,
-                stories_json=json.dumps(stories, ensure_ascii=False, default=str),
-                latency_ms=latency_ms,
+                content=turn.answer,
+                stories_json=json.dumps(turn.stories, ensure_ascii=False, default=str),
+                latency_ms=turn.latency_ms,
             )
         )
     except Exception:  # history must never break the answer
-        pass
+        logger.exception("chat history persistence failed")
 
 
 async def get_history(session: AsyncSession, user_id: int) -> list[ChatMessage]:
