@@ -5,7 +5,7 @@
   "gitleaks (secrets)": 0,
   "jscpd (duplicate blocks)": 14,
   "mypy --strict": 0,
-  "ruff (lint, complexity, magic values, security)": 15,
+  "ruff (lint, complexity, magic values, security)": 0,
   "semgrep (hardcoded URLs/models/languages/creds)": 27,
   "suppression comments": 61,
   "svelte-check": 0,

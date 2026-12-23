@@ -364,14 +364,20 @@ async def reconcile_topic_rules(session: AsyncSession) -> int:
     return count
 
 
+@dataclass(frozen=True)
+class RuleLifetime:
+    """When a rule stops applying: once its topic fades and/or at a fixed instant."""
+
+    until_fade: bool
+    expires_at: datetime | None
+
+
 async def create_rule(
     session: AsyncSession,
     user_id: int,
     topic: Topic,
     mode: str,
-    *,
-    until_fade: bool,
-    expires_at: datetime | None,
+    lifetime: RuleLifetime,
 ) -> TopicRule:
     existing = (
         await session.scalars(
@@ -391,8 +397,8 @@ async def create_rule(
         threshold=settings.topic_match_threshold,
         source_kind="topic",
         source_topic_id=topic.id,
-        until_fade=until_fade,
-        expires_at=expires_at,
+        until_fade=lifetime.until_fade,
+        expires_at=lifetime.expires_at,
     )
     session.add(rule)
     await session.flush()
@@ -411,9 +417,7 @@ async def create_group_rule(
     user_id: int,
     group: TopicGroup,
     mode: str,
-    *,
-    until_fade: bool,
-    expires_at: datetime | None,
+    lifetime: RuleLifetime,
 ) -> TopicRule:
     existing = (
         await session.scalars(
@@ -433,8 +437,8 @@ async def create_group_rule(
         threshold=settings.topic_match_threshold,
         source_kind="group",
         source_group_id=group.id,
-        until_fade=until_fade,
-        expires_at=expires_at,
+        until_fade=lifetime.until_fade,
+        expires_at=lifetime.expires_at,
     )
     session.add(rule)
     await session.flush()

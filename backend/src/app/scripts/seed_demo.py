@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,7 +45,7 @@ IMAGE_BASE = "http://localhost:8899/img"
 ESTIMATED_USAGE_RATE = 0.08
 STORY_LINKED_USAGE_RATE = 0.6
 
-rng = random.Random(42)
+rng = np.random.default_rng(42)
 now = datetime.now(UTC)
 
 FEEDS = [
@@ -317,9 +317,11 @@ def _seed_usage(s: AsyncSession, feeds: list[Feed], stories: list[Story]) -> Non
                     prompt_tokens=None if est else p, completion_tokens=None if est else c,
                     total_tokens=None if est else p + c, estimated=est,
                     latency_ms=int(800 + rng.random() * 1800),
-                    feed_id=rng.choice(feeds).id,
+                    feed_id=feeds[int(rng.integers(len(feeds)))].id,
                     story_id=(
-                        rng.choice(stories).id if rng.random() < STORY_LINKED_USAGE_RATE else None
+                        stories[int(rng.integers(len(stories)))].id
+                        if rng.random() < STORY_LINKED_USAGE_RATE
+                        else None
                     ),
                 ))
         for _ in range(max(2, int(30 * scale))):
@@ -328,7 +330,7 @@ def _seed_usage(s: AsyncSession, feeds: list[Feed], stories: list[Story]) -> Non
                 ts=date - timedelta(hours=rng.random() * 14), kind="embed",
                 endpoint="embed", model="bge-m3", prompt_tokens=p,
                 total_tokens=p, latency_ms=int(40 + rng.random() * 160),
-                feed_id=rng.choice(feeds).id,
+                feed_id=feeds[int(rng.integers(len(feeds)))].id,
             ))
 
 

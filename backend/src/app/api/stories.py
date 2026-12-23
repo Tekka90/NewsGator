@@ -3,8 +3,9 @@ manual merge/move (logged as labeled pairs — invariant 9)."""
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict, Unpack
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -428,23 +429,30 @@ def _flag_conditions(
     return conditions
 
 
+class _StoryQuery(TypedDict):
+    filter: Required[str]
+    saved: Required[bool]
+    category: Required[str | None]
+    sort: Required[str]
+    reverse: Required[bool]
+    since: Required[datetime | None]
+    extra: NotRequired[Sequence[ColumnElement[bool]]]
+    ignored: NotRequired[str]
+
+
 def _filtered_stories(
     user: User,
     feed_ids: set[int],
-    *,
-    filter: str,
-    saved: bool,
-    category: str | None,
-    sort: str,
-    reverse: bool,
-    since: datetime | None,
-    extra: Sequence[ColumnElement[bool]] = (),
-    ignored: str = "hide",
+    **options: Unpack[_StoryQuery],
 ) -> Select[Any]:
     """Visible stories of the user, filtered and ordered (published, sources, ...), in SQL.
 
     ``extra`` are additional AND conditions (preset criteria, feed sets); ``sort="saved_at"``
     orders by the user's save time (never-saved stories count as the smallest value)."""
+    filter, saved, category = options["filter"], options["saved"], options["category"]
+    sort, reverse, since = options["sort"], options["reverse"], options["since"]
+    extra = options.get("extra", ())
+    ignored = options.get("ignored", "hide")
     visible = select(Article.story_id).where(
         Article.feed_id.in_(feed_ids), Article.story_id.is_not(None)
     )
@@ -666,43 +674,62 @@ def _apply_paging(query: Select[Any], limit: int | None, offset: int) -> Select[
     return query
 
 
-@router.get("")
-async def list_stories(
-    filter: str = Query(default="all", pattern="^(all|unread|updated)$"),
-    saved: bool = False,
-    category: str | None = None,
+@dataclass
+class StoryFilters:
+    """Filter query parameters shared by the story list and its facets."""
+
+    filter: Annotated[str, Query(pattern="^(all|unread|updated)$")] = "all"
+    saved: bool = False
+    category: str | None = None
     # only stories having at least one source article from this feed
-    feed: int | None = None,
-    # same, for several feeds (repeatable; OR within the list, AND with `feed`)
-    feed_ids: list[int] = Query(default=[]),
+    feed: int | None = None
+
+
+@dataclass
+class StoryListOptions:
+    """Story-list query parameters beyond the shared filters: scope, ordering, paging."""
+
+    # same as `feed`, for several feeds (repeatable; OR within the list, AND with `feed`)
+    feed_ids: Annotated[list[int] | None, Query()] = None
     # apply a stored preset's criteria + sort + order; explicit sort/order replace the
     # preset's, feed/feed_ids/category/filter/saved/since are ANDed on top. 404 if the
     # preset is unknown or disabled.
-    preset: str | None = None,
-    sort: str | None = Query(default=None, pattern="^(updated|published|sources|saved_at)$"),
-    order: str | None = Query(default=None, pattern="^(asc|desc)$"),
+    preset: str | None = None
+    sort: Annotated[str | None, Query(pattern="^(updated|published|sources|saved_at)$")] = None
+    order: Annotated[str | None, Query(pattern="^(asc|desc)$")] = None
     # only stories with source articles published (else fetched) at or after this instant;
     # with sort=sources the ranking counts only those recent sources
-    since: datetime | None = None,
+    since: datetime | None = None
     # optional paging, applied after filtering and sorting; omitted = the full list
-    limit: int | None = Query(default=None, ge=1),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int | None, Query(ge=1)] = None
+    offset: Annotated[int, Query(ge=0)] = 0
     # drop the read-status criterion (an `unread` filter/preset status becomes `all`) so
     # already-read stories stay reachable; every other criterion still applies
-    include_read: bool = False,
+    include_read: bool = False
     # cursor paging over the final ordering (needs `limit`): the `limit` stories right
     # before / after this story, in display order. Offsets shift as stories get read;
     # a story id does not. Empty when the story is not part of the list.
-    before: int | None = Query(default=None, ge=1),
-    after: int | None = Query(default=None, ge=1),
+    before: Annotated[int | None, Query(ge=1)] = None
+    after: Annotated[int | None, Query(ge=1)] = None
     # Topic Radar: stories muted by a topic rule are hidden by default;
     # `include` shows them with `ignored: true`, `only` lists just those
-    ignored: str = Query(default="hide", pattern="^(hide|include|only)$"),
+    ignored: Annotated[str, Query(pattern="^(hide|include|only)$")] = "hide"
     # Topic Radar: only stories matching one of the user's followed topics
-    followed: bool = False,
+    followed: bool = False
+
+
+@router.get("")
+async def list_stories(
+    filters: StoryFilters = Depends(),
+    options: StoryListOptions = Depends(),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> list[StoryListItem]:
+    filter, saved, category, feed = filters.filter, filters.saved, filters.category, filters.feed
+    feed_ids, preset, since = options.feed_ids or [], options.preset, options.since
+    include_read, ignored, followed = options.include_read, options.ignored, options.followed
+    sort, order, limit, offset = options.sort, options.order, options.limit, options.offset
+    before, after = options.before, options.after
     _check_cursor_params(before, after, limit)
     if include_read and filter == "unread":
         filter = "all"
@@ -1064,10 +1091,7 @@ class StoryFacetsOut(BaseModel):
 
 @router.get("/facets")
 async def story_facets(
-    filter: str = Query(default="all", pattern="^(all|unread|updated)$"),
-    saved: bool = False,
-    category: str | None = None,
-    feed: int | None = None,
+    filters: StoryFilters = Depends(),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> StoryFacetsOut:
@@ -1076,6 +1100,7 @@ async def story_facets(
     Category counts honour the selected feed and feed counts honour the selected
     category, so every menu entry shows what picking it would return.
     """
+    filter, saved, category, feed = filters.filter, filters.saved, filters.category, filters.feed
     empty = StoryFacetsOut(categories=[], feeds=[])
     user_feed_ids = await _user_feed_ids(session, user)
     if not user_feed_ids:

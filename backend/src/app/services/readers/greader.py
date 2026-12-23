@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Any, cast
+from typing import Any, TypedDict, Unpack, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -60,27 +60,31 @@ class GReaderItem:
     image_url: str | None = None
 
 
+class _RequestOptions(TypedDict, total=False):
+    headers: dict[str, str] | None
+    params: dict[str, Any] | None
+    data: dict[str, Any] | list[tuple[str, str]] | None
+    request_timeout: float
+
+
 async def _http_request(
     method: str,
     url: str,
-    headers: dict[str, str] | None = None,
-    params: dict[str, Any] | None = None,
-    data: dict[str, Any] | list[tuple[str, str]] | None = None,
-    request_timeout: float = 30.0,
+    **options: Unpack[_RequestOptions],
 ) -> tuple[int, bytes, dict[str, str]]:
     """Low-level HTTP request helper (module-level seam for tests)."""
     req_headers = {"User-Agent": USER_AGENT}
-    if headers:
+    if headers := options.get("headers"):
         req_headers.update(headers)
     async with httpx.AsyncClient(
-        follow_redirects=True, timeout=request_timeout
+        follow_redirects=True, timeout=options.get("request_timeout", 30.0)
     ) as client:
         resp = await client.request(
             method,
             url,
             headers=req_headers,
-            params=params,
-            data=cast(Any, data),
+            params=options.get("params"),
+            data=cast(Any, options.get("data")),
         )
         return resp.status_code, resp.content, dict(resp.headers)
 

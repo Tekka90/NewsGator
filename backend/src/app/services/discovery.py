@@ -21,7 +21,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any
+from typing import Any, TypedDict, Unpack
 from urllib.parse import urljoin, urlparse
 
 import anyio
@@ -847,17 +847,20 @@ async def _notify(emit: Emitter | None, event: dict[str, Any]) -> None:
         await emit(event)
 
 
+class DiscoveryRequest(TypedDict, total=False):
+    location: str
+    themes: list[str] | None
+    query: str
+    mode: str
+    locale: str | None
+    excluded_urls: list[str] | None
+    lang_code: str | None
+    emit: Emitter | None
+
+
 async def discover_feeds(
     session: AsyncSession,
-    *,
-    location: str = "",
-    themes: list[str] | None = None,
-    query: str = "",
-    mode: str = "smart",
-    locale: str | None = None,
-    excluded_urls: list[str] | None = None,
-    lang_code: str | None = None,
-    emit: Emitter | None = None,
+    **request: Unpack[DiscoveryRequest],
 ) -> list[dict[str, Any]]:
     """Find, verify and rank feeds for categories or a free-text request.
 
@@ -868,7 +871,10 @@ async def discover_feeds(
     """
 
     started = time.monotonic()
-    themes = [t.strip() for t in (themes or []) if t.strip()]
+    location, query = request.get("location", ""), request.get("query", "")
+    mode, locale = request.get("mode", "smart"), request.get("locale")
+    lang_code, emit = request.get("lang_code"), request.get("emit")
+    themes = [t.strip() for t in (request.get("themes") or []) if t.strip()]
     text = "" if themes else (query.strip() or location.strip())
     language, country = _split_locale(locale)
     terms = _search_terms(themes, text)
@@ -886,7 +892,7 @@ async def discover_feeds(
         },
     )
 
-    excluded = {feed_key(u) for u in (excluded_urls or [])}
+    excluded = {feed_key(u) for u in (request.get("excluded_urls") or [])}
     await _notify(emit, {"type": "stage", "stage": "Searching feed sources…"})
     if use_smart:
         leads = await _suggested_leads(

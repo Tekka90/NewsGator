@@ -402,9 +402,8 @@ async def list_topics(
             session,
             user,
             [r for r in all_rules if r.source_kind == "manual"],
-            recent_cut,
+            (recent_cut, window_cut),
             visible,
-            window_cut,
         )
     )
     stats = _TopicStats(
@@ -419,11 +418,14 @@ async def _manual_topics(
     session: AsyncSession,
     user: User,
     rules: list[TopicRule],
-    recent_cut: datetime,
+    cuts: tuple[datetime, datetime],
     visible: Any,
-    window_cut: datetime,
 ) -> list[tuple[TopicOut, TopicRule]]:
-    """Typed topics as stars: their numbers come from the rule's materialized matches."""
+    """Typed topics as stars: their numbers come from the rule's materialized matches.
+
+    `cuts` is (recent_cut, window_cut).
+    """
+    recent_cut, window_cut = cuts
     if not rules:
         return []
     rows = (
@@ -676,8 +678,10 @@ async def create_topic_group_rule(
         user.id,
         group,
         body.mode,
-        until_fade=body.duration == "fade",
-        expires_at=utcnow() + timedelta(days=days) if days else None,
+        topics_svc.RuleLifetime(
+            until_fade=body.duration == "fade",
+            expires_at=utcnow() + timedelta(days=days) if days else None,
+        ),
     )
     await session.commit()
     return await _single_rule_out(session, rule, user)
@@ -757,8 +761,10 @@ async def create_topic_rule(
         user.id,
         topic,
         body.mode,
-        until_fade=body.duration == "fade",
-        expires_at=utcnow() + timedelta(days=days) if days else None,
+        topics_svc.RuleLifetime(
+            until_fade=body.duration == "fade",
+            expires_at=utcnow() + timedelta(days=days) if days else None,
+        ),
     )
     await session.commit()
     return await _single_rule_out(session, rule, user)

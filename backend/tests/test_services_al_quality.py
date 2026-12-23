@@ -1,4 +1,4 @@
-"""Quality-gate regression tests for services a–l (guards, logged resilience paths)."""
+"""Quality-gate regression tests for services a-l (guards, logged resilience paths)."""
 
 import pytest
 

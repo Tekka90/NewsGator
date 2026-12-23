@@ -13,6 +13,7 @@ headers or persist cookies). Read-only — no LLM, no activity events.
 
 import html as html_module
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from typing import Any
@@ -33,24 +34,22 @@ MEDIA_NS = "http://search.yahoo.com/mrss/"
 ATOM_NS = "http://www.w3.org/2005/Atom"
 
 
+@dataclass
 class FeedItem:
     """One story rendered as an RSS item."""
 
-    def __init__(
-        self,
-        story: Story,
-        link: str | None,
-        published_at: datetime | None,
-        updated_at: datetime,
-        title: str | None = None,
-        summary: str | None = None,
-    ) -> None:
-        self.story = story
-        self.link = link
-        self.published_at = published_at
-        self.updated_at = updated_at
-        self.title = title if title is not None else story.title
-        self.summary = summary if summary is not None else story.summary
+    story: Story
+    link: str | None
+    published_at: datetime | None
+    updated_at: datetime
+    title: str | None = None
+    summary: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.title is None:
+            self.title = self.story.title
+        if self.summary is None:
+            self.summary = self.story.summary
 
 
 def _rfc822(dt: datetime) -> str:
@@ -97,7 +96,7 @@ def render_rss(items: list[FeedItem], *, channel_title: str, self_url: str) -> s
             else item.updated_at
         ).isoformat()
         SubElement(el, "category").text = story.category
-        SubElement(el, "description").text = _summary_to_html(item.summary)
+        SubElement(el, "description").text = _summary_to_html(item.summary or "")
         if story.image_url:
             SubElement(
                 el,
@@ -145,15 +144,28 @@ def _localized(
     return story.title, story.summary
 
 
+class FeedFilters:
+    """Query parameters of /feed.xml."""
+
+    def __init__(
+        self,
+        category: str | None = None,
+        unread: bool = Query(default=False),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> None:
+        self.category = category
+        self.unread = unread
+        self.limit = limit
+
+
 @router.get("/feed.xml")
 async def story_feed(
     request: Request,
-    category: str | None = None,
-    unread: bool = Query(default=False),
-    limit: int = Query(default=100, ge=1, le=500),
+    filters: FeedFilters = Depends(),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    category, unread, limit = filters.category, filters.unread, filters.limit
     user_feed_ids = set(
         (
             await session.scalars(
