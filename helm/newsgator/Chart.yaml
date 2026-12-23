@@ -2,7 +2,7 @@ apiVersion: v2
 name: newsgator
 description: A Helm chart for NewsGator subcomponent newsgator
 type: application
-appVersion: "1.8.1"
+appVersion: "1.8.2"
 version: "0.1.0"
 
 dependencies: []
