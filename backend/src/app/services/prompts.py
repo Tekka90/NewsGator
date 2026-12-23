@@ -58,24 +58,16 @@ def summarize_article(
     lang_code: str | None = None,
     media_kind: str | None = None,
 ) -> tuple[str, str]:
-    """Per-article summary + category + headline (one LLM call). Returns (system, user).
+    """Per-article summary + category (+ headline when settings.headline_in_summary).
+    Returns (system, user).
 
     The text is sent whole: the caller (process.summarize_article) condenses anything that
     does not fit the model context (services/llm_budget.py) before calling this.
     """
     lang = summary_language_name(lang_code)
     guidance = f"\n{VIDEO_GUIDANCE}\n" if media_kind == MEDIA_KIND_VIDEO else ""
-    headline_guidance = (
-        " For the headline: neutral and factual, based on what is actually said; do not "
-        "reuse or imitate the original video title; no clickbait, no questions."
-        if media_kind == MEDIA_KIND_VIDEO
-        else ""
-    )
     categories = ", ".join(taxonomy)
-    json_example = (
-        '{"summary": "...", "category": "...", "suggested_category": "... or null", '
-        '"headline": "..."}'
-    )
+    headline_instructions, json_example = _headline_in_summary_parts(lang, media_kind)
     system = (
         f"You are a news summarizer for a personal news reader. Always write in {lang}. "
         "Reply with ONLY a valid JSON object."
@@ -89,10 +81,7 @@ propose a short new category name (2-3 words, in {lang}) in "suggested_category"
 Otherwise set "suggested_category" to null. Do not propose a new category just
 because a listed one is a loose fit; only when the article is clearly about a
 recurring topic none of them cover.
-
-Also write one short headline ({_headline_words()}) in {lang} capturing the story,
-based on the summary you just wrote.{headline_guidance}
-
+{headline_instructions}
 Reply with JSON: {json_example}
 
 Article title: {title}
@@ -100,6 +89,24 @@ Article title: {title}
 Article text:
 {text}"""
     return system, user
+
+
+def _headline_in_summary_parts(lang: str, media_kind: str | None) -> tuple[str, str]:
+    """(prompt paragraph, JSON example) for the summarize call; headline only when enabled."""
+    fields = '"summary": "...", "category": "...", "suggested_category": "... or null"'
+    if not settings.headline_in_summary:
+        return "", "{" + fields + "}"
+    video = (
+        " For the headline: neutral and factual, based on what is actually said; do not "
+        "reuse or imitate the original video title; no clickbait, no questions."
+        if media_kind == MEDIA_KIND_VIDEO
+        else ""
+    )
+    paragraph = (
+        f"\nAlso write one short headline ({_headline_words()}) in {lang} capturing the story,\n"
+        f"based on the summary you just wrote.{video}\n"
+    )
+    return paragraph, "{" + fields + ', "headline": "..."}'
 
 
 def _headline_words() -> str:
@@ -387,6 +394,7 @@ Stories:
 
 Question: {question}"""
     return system, user
+
 
 
 def discovery_translate_term(term: str, lang_code: str) -> tuple[str, str]:

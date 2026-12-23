@@ -38,6 +38,7 @@ OVERRIDABLE = {
     "summary_max_sentences": int,
     "headline_min_words": int,
     "headline_max_words": int,
+    "headline_in_summary": bool,
     "vector_backend": str,
     "qdrant_url": str,
     "qdrant_api_key": str,

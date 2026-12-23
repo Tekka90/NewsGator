@@ -47,7 +47,11 @@ def _require_summary(article: Article) -> str:
 async def cluster_article(session: AsyncSession, article_id: int) -> None:
     """Cluster one embedded article. Idempotent: skips if already clustered."""
     article = await session.get(Article, article_id)
-    if article is None or article.processing_state != "embedded" or article.summary is None:
+    if (
+        article is None
+        or article.processing_state != "embedded"
+        or article.summary is None
+    ):
         return
 
     embed_text = f"{article.title}\n\n{article.summary}"
@@ -77,7 +81,7 @@ async def cluster_article(session: AsyncSession, article_id: int) -> None:
 
     # Candidates from the store, then exclude frozen stories + exact cosine re-rank
     ranked: list[tuple[Story, float]] = []
-    for story_id, _approx in await store.search_story_centroids(list(vec.astype(float)), limit=5):
+    for story_id, _approx in await store.search_story_centroids(list(vec), limit=5):
         story = await session.get(Story, story_id)
         if story is None or story.is_frozen:
             continue
@@ -136,10 +140,7 @@ async def _refresh_topic_state(session: AsyncSession, story_id: int) -> None:
     except Exception as exc:
         logger.exception("topic evaluation failed for story %s", story_id)
         await activity.emit(
-            session,
-            "topics",
-            "evaluate_error",
-            {"story_id": story_id, "error": str(exc)},
+            session, "topics", "evaluate_error", {"story_id": story_id, "error": str(exc)},
             level="error",
         )
         await session.commit()
@@ -189,14 +190,17 @@ async def _gray_zone_check(
     return None, "new"
 
 
-async def _create_story(session: AsyncSession, article: Article, vec: np.ndarray) -> Story:
+async def _create_story(
+    session: AsyncSession, article: Article, vec: np.ndarray
+) -> Story:
     """New story from a single article: version 1, centroid stored.
 
-    The headline normally comes from the summarize call (article.headline) — no
-    extra LLM round-trip. Only articles summarized before that merge (or whose
-    model returned no headline) fall back to a dedicated story_headline call,
-    made BEFORE any DB write so the flush below never holds SQLite's writer
-    lock across an LLM request. Fall back to the article title on LLM failure.
+    The headline comes from the summarize call (article.headline, when
+    HEADLINE_IN_SUMMARY is on) — no extra LLM round-trip. Otherwise (flag off, summarized
+    before the flag, or the model returned no headline) a dedicated story_headline call
+    runs BEFORE any DB write: the flush below acquires SQLite's single writer lock, and an
+    LLM call (up to llm_timeout_s) must never run while that lock is held. Headline is
+    cosmetic; fall back to the article title on LLM failure.
     """
     summary = _require_summary(article)
     headline: str | None = article.headline or None
@@ -273,7 +277,9 @@ async def _attach_to_story(
     if has_new_facts:
         try:
             story_lang = story.language or settings.summary_language
-            system, user = prompts.merge_story_summary(story.summary, summary, lang_code=story_lang)
+            system, user = prompts.merge_story_summary(
+                story.summary, summary, lang_code=story_lang
+            )
             with llmtrace.context("merge", label=story.title, article_id=article.id):
                 merged, latency_ms = await llm_client.chat_json(system, user)
             usage.record(
@@ -292,14 +298,16 @@ async def _attach_to_story(
         except llm_client.LLMError:
             pass  # keep old summary/title; version still bumps (new source with facts)
         story.version += 1
-        session.add(StoryRevision(story_id=story.id, version=story.version, summary=story.summary))
+        session.add(
+            StoryRevision(
+                story_id=story.id, version=story.version, summary=story.summary
+            )
+        )
         from app.services.translation import enqueue_story_translation
 
         enqueue_story_translation(story.id)
         await activity.emit(
-            session,
-            "cluster",
-            "story_update",
+            session, "cluster", "story_update",
             {"story_id": story.id, "version": story.version},
         )
 
@@ -309,7 +317,9 @@ async def _attach_to_story(
     await _update_centroid(session, story, vec)
 
 
-async def _update_centroid(session: AsyncSession, story: Story, new_vec: np.ndarray) -> None:
+async def _update_centroid(
+    session: AsyncSession, story: Story, new_vec: np.ndarray
+) -> None:
     """Recency-weighted running mean (24h half-life), stored back to the store."""
     store = get_vector_store(session)
     old_raw = await store.get_story_centroid(story.id)
@@ -317,7 +327,9 @@ async def _update_centroid(session: AsyncSession, story: Story, new_vec: np.ndar
         centroid = new_vec
     else:
         old = np.asarray(old_raw, dtype=np.float32)
-        age_h = max((datetime.now(UTC) - story.last_updated_at).total_seconds() / 3600.0, 0.0)
+        age_h = max(
+            (datetime.now(UTC) - story.last_updated_at).total_seconds() / 3600.0, 0.0
+        )
         w_old = 0.5 ** (age_h / HALF_LIFE_HOURS)
         centroid = (w_old * old + new_vec) / (w_old + 1.0)
     await store.upsert_story_centroid(story.id, centroid.astype(np.float32).tolist())

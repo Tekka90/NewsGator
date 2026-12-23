@@ -234,7 +234,8 @@ async def summarize_article(session: AsyncSession, article: Article) -> bool:
         return False
 
     article.summary = str(result.get("summary", ""))
-    article.headline = str(result.get("headline", "")) or None
+    if settings.headline_in_summary:
+        article.headline = str(result.get("headline", "")) or None
     category = str(result.get("category", ""))
     article.category = category if category in taxonomy else "Uncategorized"
     suggested = result.get("suggested_category")
@@ -312,7 +313,9 @@ async def enqueue_backlog(session: AsyncSession) -> int:
 async def count_pending(session: AsyncSession) -> int:
     return int(
         await session.scalar(
-            select(func.count(Article.id)).where(Article.processing_state.in_(UNCLUSTERED_STATES))
+            select(func.count(Article.id)).where(
+                Article.processing_state.in_(UNCLUSTERED_STATES)
+            )
         )
         or 0
     )

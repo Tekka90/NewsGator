@@ -171,5 +171,6 @@
   "f.summary_min_sentences": "Story-Zusammenfassung: min. Sätze (1-12)",
   "f.summary_max_sentences": "Story-Zusammenfassung: max. Sätze (1-12)",
   "f.headline_min_words": "Schlagzeile: min. Wörter (0 = kein Minimum, max. 40)",
-  "f.headline_max_words": "Schlagzeile: max. Wörter (1-40)"
+  "f.headline_max_words": "Schlagzeile: max. Wörter (1-40)",
+  "f.headline_in_summary": "Schlagzeile im Zusammenfassungs-Aufruf erzeugen (1 = an, 0 = aus; aus = separater Aufruf, besser für kleine Modelle)"
 }

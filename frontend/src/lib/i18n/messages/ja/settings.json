@@ -169,5 +169,6 @@
   "f.summary_min_sentences": "ストーリー要約の最小文数（1～12）",
   "f.summary_max_sentences": "ストーリー要約の最大文数（1～12）",
   "f.headline_min_words": "見出しの最小語数（0 = 下限なし、最大40）",
-  "f.headline_max_words": "見出しの最大語数（1～40）"
+  "f.headline_max_words": "見出しの最大語数（1～40）",
+  "f.headline_in_summary": "要約呼び出しで見出しも生成（1 = オン、0 = オフ。オフ = 別呼び出し、小型モデル向き）"
 }

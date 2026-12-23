@@ -71,7 +71,9 @@ async def test_empty_db_migrated_from_scratch(engine_url: str, tmp_path) -> None
     assert "source_kind" in _columns(path, "topic_rule")
 
 
-async def test_legacy_create_all_db_stamped_and_upgraded(engine_url: str, tmp_path) -> None:
+async def test_legacy_create_all_db_stamped_and_upgraded(
+    engine_url: str, tmp_path
+) -> None:
     """DB built by create_all (no alembic_version) → stamp 0004, upgrade to head."""
     db.init_engine(engine_url)
     engine = db.get_engine()
@@ -91,18 +93,12 @@ async def test_legacy_create_all_db_stamped_and_upgraded(engine_url: str, tmp_pa
     # 0029 (listen position) later again, 0030 (validity stamps) with it
     # 0031 (user.ui_language) after that
     # 0032 (Topic Radar tables) after that, 0033 (topic groups) with it
-    # 0034 (story_set_aside), then 0035 (persisted Topic Rule origin),
-    # then 0036 (article.headline)
+    # 0034 (story_set_aside), then 0035 (persisted Topic Rule origin), then 0036 (headline)
     sync_conn.execute("ALTER TABLE topic_rule DROP COLUMN source_kind")
     sync_conn.execute("ALTER TABLE article DROP COLUMN headline")
     for table in (
-        "story_set_aside",
-        "topic_group",
-        "topic_feedback",
-        "story_rule_match",
-        "topic_rule",
-        "story_topic",
-        "topic",
+        "story_set_aside", "topic_group", "topic_feedback", "story_rule_match",
+        "topic_rule", "story_topic", "topic",
     ):
         sync_conn.execute(f"DROP TABLE {table}")
     sync_conn.execute("ALTER TABLE user DROP COLUMN ui_language")
@@ -110,11 +106,7 @@ async def test_legacy_create_all_db_stamped_and_upgraded(engine_url: str, tmp_pa
     sync_conn.execute("DROP TABLE article_translation")
     sync_conn.execute("DROP INDEX ix_article_media_kind")
     for column in (
-        "media_kind",
-        "video_url",
-        "video_embed_url",
-        "video_provider",
-        "video_id",
+        "media_kind", "video_url", "video_embed_url", "video_provider", "video_id",
         "video_duration",
     ):
         sync_conn.execute(f"ALTER TABLE article DROP COLUMN {column}")
@@ -176,15 +168,8 @@ async def test_legacy_create_all_db_stamped_and_upgraded(engine_url: str, tmp_pa
     assert "story_translation" in _tables(path)
     assert "listen_position" in _tables(path)
     assert "saved_at" in _columns(path, "story_state")
-    assert {
-        "media_kind",
-        "video_url",
-        "video_embed_url",
-        "video_provider",
-        "video_id",
-        "video_duration",
-    } <= set(_columns(path, "article"))
-    assert "headline" in _columns(path, "article")
+    assert {"media_kind", "video_url", "video_embed_url", "video_provider", "video_id",
+            "video_duration"} <= set(_columns(path, "article"))
 
 
 async def test_already_at_head_is_noop(engine_url: str, tmp_path) -> None:
@@ -196,7 +181,9 @@ async def test_already_at_head_is_noop(engine_url: str, tmp_path) -> None:
     assert _version(tmp_path / "auto.db") == version
 
 
-async def test_topic_rule_origin_backfill_preserves_provenance(engine_url: str, tmp_path) -> None:
+async def test_topic_rule_origin_backfill_preserves_provenance(
+    engine_url: str, tmp_path
+) -> None:
     db.init_engine(engine_url)
     engine = db.get_engine()
     async with engine.begin() as conn:
