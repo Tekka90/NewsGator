@@ -30,6 +30,7 @@ import type {
   UsageSummary,
   User
 } from './types';
+import { HTTP_NO_CONTENT, HTTP_UNAUTHORIZED, USAGE_DAYS } from './constants.ts';
 import { storiesQuery, type ListQuery } from './presets';
 
 const BASE = '/api';
@@ -99,7 +100,7 @@ async function req<T>(
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined
   });
-  if (res.status === 401 && typeof window !== 'undefined' && !location.pathname.startsWith('/login')) {
+  if (res.status === HTTP_UNAUTHORIZED && typeof window !== 'undefined' && !location.pathname.startsWith('/login')) {
     setToken('');
     location.href = '/login';
     throw new Error('unauthorized');
@@ -110,7 +111,7 @@ async function req<T>(
     // preset validation errors are {code, message}
     throw new Error(typeof d === 'object' && d?.message ? d.message : (d ?? `HTTP ${res.status}`));
   }
-  if (res.status === 204) return undefined as T;
+  if (res.status === HTTP_NO_CONTENT) return undefined as T;
   return res.json();
 }
 
@@ -545,7 +546,7 @@ export const api = {
   usage: {
     summary: (period: 'day' | 'month' | 'all') =>
       req<UsageSummary>(`/usage/summary?period=${period}`),
-    daily: (days: number = 90) => req<{ days: number; rows: UsageDailyRow[] }>(`/usage/daily?days=${days}`),
+    daily: (days: number = USAGE_DAYS) => req<{ days: number; rows: UsageDailyRow[] }>(`/usage/daily?days=${days}`),
     byFeed: () => req<UsageByFeed>('/usage/by-feed')
   },
 

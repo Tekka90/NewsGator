@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { ICON_SIZE_MD } from '#lib/constants';
   /** Readeck logo (official mark, simplified for small sizes).
    *  Uses currentColor for the book spine so it follows the button text color;
    *  the two accent panels keep Readeck's brand colors. */
-  let { size = 16 }: { size?: number } = $props();
+  const { size = ICON_SIZE_MD }: { size?: number } = $props();
 </script>
 
 <svg

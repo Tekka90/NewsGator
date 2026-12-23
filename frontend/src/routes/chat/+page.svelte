@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   /** Chatbot: ask questions across the whole story archive (RAG).
    *  Each turn retrieves grounding stories fresh from the server and grounds
    *  the answer on their summaries; cited stories render as clickable cards.
@@ -8,6 +9,8 @@
   import { api, faviconUrl } from '#lib/api';
   import type { ChatStory } from '#lib/types';
   import { t, tNow } from '#lib/i18n';
+
+  const MAX_INPUT_HEIGHT_PX = 144;
 
   type Turn =
     | { role: 'user'; text: string }
@@ -56,7 +59,7 @@
   function autogrow() {
     if (!taEl) return;
     taEl.style.height = 'auto';
-    taEl.style.height = `${Math.min(taEl.scrollHeight, 144)}px`;
+    taEl.style.height = `${Math.min(taEl.scrollHeight, MAX_INPUT_HEIGHT_PX)}px`;
   }
 
   async function send() {
@@ -117,7 +120,7 @@
         <p class="hint">{$t('chat.emptyHint')}</p>
       </div>
     {/if}
-    {#each turns as turn}
+    {#each turns as turn, i (i)}
       {#if turn.role === 'user'}
         <div class="bubble user">{turn.text}</div>
       {:else if turn.role === 'error'}
@@ -127,8 +130,8 @@
           <p class="ans">{turn.text}</p>
           {#if turn.stories.length}
             <div class="cites">
-              {#each turn.stories as s}
-                <a class="cite" href="/stories/{s.id}">
+              {#each turn.stories as s (s.id)}
+                <a class="cite" href={resolve('/stories/[id]', { id: String(s.id) })}>
                   {#if s.source_hosts.length}
                     <img class="favicon" src={faviconUrl(s.source_hosts[0])} alt="" loading="lazy" />
                   {/if}

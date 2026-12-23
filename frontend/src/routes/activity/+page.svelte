@@ -1,9 +1,16 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { onDestroy, onMount } from 'svelte';
   import { currentUser, llmPaused } from '#lib/stores';
   import { api, authHeaders, streamUrl } from '#lib/api';
   import type { LLMInteraction, PipelineRow } from '#lib/types';
   import { t, fmt } from '#lib/i18n';
+  import { MS_PER_SECOND } from '#lib/constants';
+
+  const MAX_RECENT_EVENTS = 200;
+  const MAX_LLM_INTERACTIONS = 50;
+  const MAX_LIVE_EVENTS_KEPT = 499;
+  const PIPELINE_REFRESH_THROTTLE_MS = 2000;
 
   interface ActivityEvent {
     ts?: string;
@@ -94,7 +101,7 @@
     });
     if (res.ok) {
       const body = await res.json();
-      events = body.events.slice(-200);
+      events = body.events.slice(-MAX_RECENT_EVENTS);
       queueDepth = body.llm_queue_depth;
     }
     await loadPipeline();
@@ -130,15 +137,15 @@
         if (idx >= 0) {
           llmInteractions[idx] = it; // status flip running → done/error
         } else {
-          llmInteractions = [it, ...llmInteractions].slice(0, 50);
+          llmInteractions = [it, ...llmInteractions].slice(0, MAX_LLM_INTERACTIONS);
         }
         return;
       }
-      events = [...events.slice(-499), payload];
+      events = [...events.slice(-MAX_LIVE_EVENTS_KEPT), payload];
       // Refresh the pipeline table on pipeline events, throttled to 2s
       if (PIPELINE_EVENTS.has(payload.action)) {
         const now = Date.now();
-        if (now - lastEventAt > 2000) {
+        if (now - lastEventAt > PIPELINE_REFRESH_THROTTLE_MS) {
           lastEventAt = now;
           loadPipeline();
         }
@@ -148,7 +155,7 @@
 
   onDestroy(() => source?.close());
 
-  let filtered = $derived(
+  const filtered = $derived(
     componentFilter ? events.filter((e) => e.component === componentFilter) : events
   );
 
@@ -189,7 +196,7 @@
   {/if}
   <select bind:value={componentFilter}>
     <option value="">{$t('activity.allComponents')}</option>
-    {#each ['ingest', 'fulltext', 'llm', 'cluster', 'retention'] as c}
+    {#each ['ingest', 'fulltext', 'llm', 'cluster', 'retention'] as c (c)}
       <option value={c}>{c}</option>
     {/each}
   </select>
@@ -207,7 +214,7 @@
             <span class="llabel">{it.label ?? ''}</span>
             <span class="lmeta">
               {it.model}
-              {#if it.status === 'done' && it.latency_ms !== null}· {(it.latency_ms / 1000).toFixed(1)}s{/if}
+              {#if it.status === 'done' && it.latency_ms !== null}· {(it.latency_ms / MS_PER_SECOND).toFixed(1)}s{/if}
               {#if it.usage?.total_tokens}· {it.usage.total_tokens} tok{/if}
               {#if it.attempts > 1}· {$t('activity.attempts', { count: it.attempts })}{/if}
             </span>
@@ -265,7 +272,7 @@
       <thead>
         <tr>
           <th>{$t('activity.colArticle')}</th>
-          {#each pipelineStates as s}<th>{s}</th>{/each}
+          {#each pipelineStates as s (s)}<th>{s}</th>{/each}
           <th></th>
         </tr>
       </thead>
@@ -275,7 +282,7 @@
             <td class="titlecell">
               <div class="t">
                 {#if row.story_id}
-                  <a href="/stories/{row.story_id}">{row.title}</a>
+                  <a href={resolve('/stories/[id]', { id: String(row.story_id) })}>{row.title}</a>
                 {:else}
                   {row.title}
                 {/if}
@@ -285,7 +292,7 @@
                 {#if row.content_status === 'partial'}<span class="badge partial">{$t('activity.partial')}</span>{/if}
               </div>
             </td>
-            {#each pipelineStates as stage}
+            {#each pipelineStates as stage (stage)}
               <td class="stage">
                 {#if stageDone(row, stage)}
                   <span class="done">✓</span>

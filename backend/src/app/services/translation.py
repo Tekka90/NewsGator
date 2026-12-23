@@ -7,6 +7,7 @@ cached in `story_translation`, and pre-warmed in the background.
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -24,7 +25,13 @@ logger = logging.getLogger(__name__)
 
 # Queue for background pre-warming: (story_id, optional explicit target languages)
 _queue: asyncio.Queue[tuple[int, list[str] | None]] = asyncio.Queue()
-_worker_task: asyncio.Task[None] | None = None
+
+
+class _WorkerState:
+    task: asyncio.Task[None] | None = None
+
+
+_state = _WorkerState()
 
 
 def language_name(code: str) -> str:
@@ -124,6 +131,7 @@ async def translate_story(
             story.id,
             target_language,
             exc,
+            exc_info=True,
         )
         return story.title, story.summary
 
@@ -204,6 +212,53 @@ async def prewarm_user_stories(
             enqueue_story_translation(sid, [effective_lang])
 
 
+async def _subscriber_target_languages(
+    session: AsyncSession, story_id: int, story_lang: str
+) -> list[str]:
+    # Find distinct desired summary_languages of users subscribed to
+    # feeds of this story
+    subscribed_users = (
+        await session.scalars(
+            select(User)
+            .distinct()
+            .join(UserFeed, UserFeed.user_id == User.id)
+            .join(Article, Article.feed_id == UserFeed.feed_id)
+            .where(Article.story_id == story_id)
+        )
+    ).all()
+    target_set: set[str] = set()
+    for u in subscribed_users:
+        user_pref = u.summary_language or settings.summary_language
+        if user_pref and user_pref != story_lang:
+            target_set.add(user_pref)
+    return list(target_set)
+
+
+async def _translate_missing_languages(
+    session: AsyncSession, story_id: int, explicit_languages: list[str] | None
+) -> None:
+    story = await session.get(Story, story_id)
+    if story is None:
+        return
+
+    story_lang = story.language or settings.summary_language
+
+    target_langs: list[str]
+    if explicit_languages is not None:
+        target_langs = [
+            lang for lang in explicit_languages if lang and lang != story_lang
+        ]
+    else:
+        target_langs = await _subscriber_target_languages(session, story_id, story_lang)
+
+    for lang in target_langs:
+        # Check if already translated at current version
+        trans = await session.get(StoryTranslation, (story_id, lang))
+        if trans is not None and trans.version == story.version:
+            continue
+        await translate_story(session, story, lang)
+
+
 async def _run_translation_worker() -> None:
     """Background consumer for story pre-warming."""
     while True:
@@ -216,65 +271,26 @@ async def _run_translation_worker() -> None:
 
         try:
             async for session in get_session():
-                story = await session.get(Story, story_id)
-                if story is None:
-                    break
-
-                story_lang = story.language or settings.summary_language
-
-                target_langs: list[str]
-                if explicit_languages is not None:
-                    target_langs = [
-                        lang
-                        for lang in explicit_languages
-                        if lang and lang != story_lang
-                    ]
-                else:
-                    # Find distinct desired summary_languages of users subscribed to
-                    # feeds of this story
-                    subscribed_users = (
-                        await session.scalars(
-                            select(User)
-                            .distinct()
-                            .join(UserFeed, UserFeed.user_id == User.id)
-                            .join(Article, Article.feed_id == UserFeed.feed_id)
-                            .where(Article.story_id == story_id)
-                        )
-                    ).all()
-                    target_set: set[str] = set()
-                    for u in subscribed_users:
-                        user_pref = u.summary_language or settings.summary_language
-                        if user_pref and user_pref != story_lang:
-                            target_set.add(user_pref)
-                    target_langs = list(target_set)
-
-                for lang in target_langs:
-                    # Check if already translated at current version
-                    trans = await session.get(StoryTranslation, (story_id, lang))
-                    if trans is not None and trans.version == story.version:
-                        continue
-                    await translate_story(session, story, lang)
+                await _translate_missing_languages(session, story_id, explicit_languages)
                 break
         except Exception as exc:
-            logger.error("Error in translation worker for story %d: %s", story_id, exc)
+            logger.error(
+                "Error in translation worker for story %d: %s", story_id, exc, exc_info=True
+            )
         finally:
             _queue.task_done()
 
 
 def start_translation_worker() -> None:
     """Start the translation background worker."""
-    global _worker_task
-    if _worker_task is None or _worker_task.done():
-        _worker_task = asyncio.create_task(_run_translation_worker())
+    if _state.task is None or _state.task.done():
+        _state.task = asyncio.create_task(_run_translation_worker())
 
 
 async def stop_translation_worker() -> None:
     """Stop the translation background worker."""
-    global _worker_task
-    if _worker_task and not _worker_task.done():
-        _worker_task.cancel()
-        try:
-            await _worker_task
-        except asyncio.CancelledError:
-            pass
-    _worker_task = None
+    if _state.task and not _state.task.done():
+        _state.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _state.task
+    _state.task = None

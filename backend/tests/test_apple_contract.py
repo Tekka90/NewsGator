@@ -23,6 +23,41 @@ READER = {"username": "apple-reader", "password": "apple-reader-pass"}
 STAMP = "2026-09-01T12:00:00Z"
 
 
+def _await_server(proc: subprocess.Popen[bytes], log_path: Path) -> tuple[str, Path | None]:
+    deadline = time.monotonic() + 30
+    url = None
+    fixture_directory = None
+    while time.monotonic() < deadline and proc.poll() is None:
+        # A separate reader must not move the child's shared stdout offset.
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("fixture-directory:"):
+                fixture_directory = Path(line.removeprefix("fixture-directory:"))
+            if line.startswith("http://127.0.0.1:"):
+                url = line
+                break
+        if url:
+            try:
+                response = httpx.get(url + "/api/auth/setup-needed", timeout=0.5, trust_env=False)
+                if response.status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+        time.sleep(0.05)
+    else:
+        pytest.fail("Isolated HTTP server did not start:\n" + log_path.read_text(encoding="utf-8"))
+    return url or "", fixture_directory
+
+
+def _stop_server(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 @pytest.fixture
 def live() -> Iterator[httpx.Client]:
     with TemporaryDirectory(prefix=".apple-contract-", dir=TESTS) as directory:
@@ -45,44 +80,14 @@ def live() -> Iterator[httpx.Client]:
             )
             fixture_directory = None
             try:
-                deadline = time.monotonic() + 30
-                url = None
-                while time.monotonic() < deadline and proc.poll() is None:
-                    # A separate reader must not move the child's shared stdout offset.
-                    for line in log_path.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("fixture-directory:"):
-                            fixture_directory = Path(line.removeprefix("fixture-directory:"))
-                        if line.startswith("http://127.0.0.1:"):
-                            url = line
-                            break
-                    if url:
-                        try:
-                            response = httpx.get(
-                                url + "/api/auth/setup-needed", timeout=0.5, trust_env=False
-                            )
-                            if response.status_code == 200:
-                                break
-                        except httpx.TransportError:
-                            pass
-                    time.sleep(0.05)
-                else:
-                    pytest.fail(
-                        "Isolated HTTP server did not start:\n"
-                        + log_path.read_text(encoding="utf-8")
-                    )
+                url, fixture_directory = _await_server(proc, log_path)
                 assert url
                 assert fixture_directory is not None and fixture_directory.parent == TESTS
                 assert not ignored_database.exists()
                 with httpx.Client(base_url=url + "/", timeout=10, trust_env=False) as client:
                     yield client
             finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
+                _stop_server(proc)
                 assert not ignored_database.exists()
                 if fixture_directory is not None:
                     assert (
@@ -342,24 +347,26 @@ def test_rss_clients_do_not_cross_deduplicate(live: httpx.Client) -> None:
 
 def test_stream_query_auth_and_actual_chat_activity(live: httpx.Client) -> None:
     token = login(live)["token"]
-    with httpx.Client(base_url=live.base_url, timeout=10, trust_env=False) as stream_client:
-        with stream_client.stream(
+    with (
+        httpx.Client(base_url=live.base_url, timeout=10, trust_env=False) as stream_client,
+        stream_client.stream(
             "GET", "/api/activity/stream", params={"token": token}
-        ) as response:
-            assert response.status_code == 200
-            assert response.headers["content-type"].startswith("text/event-stream")
-            lines = response.iter_lines()
-            assert next(lines) == "event: hello"
-            hello = json.loads(next(lines).removeprefix("data: "))
-            assert hello == {"llm_queue_depth": 0, "llm_paused": False}
-            assert live.post("/api/chat", json={"question": "Stream?"}).status_code == 200
-            for line in lines:
-                if line.startswith("data: "):
-                    event = json.loads(line[6:])
-                    assert event["component"] == "chat"
-                    assert event["action"] == "chat_query"
-                    assert event["detail"]["phase"] == "start"
-                    break
+        ) as response,
+    ):
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        lines = response.iter_lines()
+        assert next(lines) == "event: hello"
+        hello = json.loads(next(lines).removeprefix("data: "))
+        assert hello == {"llm_queue_depth": 0, "llm_paused": False}
+        assert live.post("/api/chat", json={"question": "Stream?"}).status_code == 200
+        for line in lines:
+            if line.startswith("data: "):
+                event = json.loads(line[6:])
+                assert event["component"] == "chat"
+                assert event["action"] == "chat_query"
+                assert event["detail"]["phase"] == "start"
+                break
     rss = live.get("/api/feed.xml", params={"token": token})
     assert rss.status_code == 200 and "story:1" in rss.text
     recent_keys = set(live.get("/api/activity/recent").json())

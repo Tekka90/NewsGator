@@ -48,15 +48,111 @@ def local_network_only(event: str, args: tuple) -> None:
         raise OSError("Apple fixture permits loopback network destinations only")
 
 
+async def _seed_database(url, store):
+    from sqlalchemy import select
+
+    from app.core import db
+    from app.models import Article, Feed, Story, StoryRevision, StoryState, User, UserFeed
+
+    async for session in db.get_session():
+        reader = await session.scalar(
+            select(User).where(User.username == READER["username"])
+        )
+        rss = await session.get(Feed, 1)
+        mail = Feed(
+            url="newsletter:newsletter@example.invalid",
+            title="Apple Mail", kind="mail",
+            sender_email="newsletter@example.invalid",
+            fetch_fulltext=False, email_count=3,
+        )
+        session.add(mail)
+        await session.flush()
+        for index, feed in enumerate([rss, mail], start=1):
+            story = Story(
+                id=index,
+                title=f"Apple contract {'RSS' if index == 1 else 'mail'} story",
+                summary="Updated RSS facts." if index == 1 else "Newsletter intro.",
+                category="Tech" if index == 1 else "Science",
+                version=2 if index == 1 else 1,
+                first_seen_at=STAMP, last_updated_at=STAMP,
+            )
+            session.add(story)
+            await session.flush()
+            session.add(Article(
+                id=index, feed_id=feed.id, guid=f"seed-{index}",
+                url=f"{url}/fixture/source/{index}",
+                title="RSS source" if index == 1 else "Newsletter source",
+                raw_content=story.summary, full_text=story.summary,
+                summary=story.summary, category=story.category, language="en",
+                newsletter_intro=story.summary if index == 2 else None,
+                story_id=story.id, processing_state="clustered",
+                published_at=STAMP if index == 1 else None, fetched_at=STAMP,
+            ))
+            await store.upsert_story_centroid(
+                story.id, [1.0, 0.0, 0.0] if index == 1 else [0.0, 1.0, 0.0]
+            )
+            await store.upsert_article(
+                index, [1.0, 0.0, 0.0] if index == 1 else [0.0, 1.0, 0.0]
+            )
+        session.add_all([
+            UserFeed(user_id=reader.id, feed_id=rss.id),
+            UserFeed(user_id=reader.id, feed_id=mail.id),
+            UserFeed(user_id=1, feed_id=mail.id),
+            StoryRevision(
+                story_id=1, version=1, summary="Original RSS facts.",
+                created_at=STAMP,
+            ),
+            StoryRevision(
+                story_id=1, version=2, summary="Updated RSS facts.",
+                created_at=STAMP,
+            ),
+            StoryState(
+                user_id=reader.id, story_id=1, is_read=True,
+                read_at_version=1, read_at=STAMP,
+            ),
+        ])
+        await session.commit()
+        break
+
+
+def _add_fixture_routes(app, url: str) -> None:
+    from fastapi.responses import Response
+
+    @app.get("/fixture/identity", include_in_schema=False)
+    async def fixture_identity():
+        return {"fixture": "newsgator-apple-smoke", "isolated": True}
+
+    @app.get("/fixture/rss", include_in_schema=False)
+    async def local_rss(client: str = ""):
+        suffix = "?" + urlencode({"client": client}) if client else ""
+        source = escape(url + "/fixture/source/3" + suffix)
+        guid = escape("local-ingest-" + (client or "1"))
+        return Response(
+            '<?xml version="1.0"?><rss version="2.0"><channel>'
+            '<title>Apple RSS</title><link>' + url
+            + '</link><description>Local fixture</description>'
+            '<item><guid>' + guid + '</guid><title>Locally ingested RSS item</title>'
+            '<link>' + source + '</link>'
+            '<description>Facts fetched through actual local HTTP RSS ingestion.</description>'
+            '</item></channel></rss>',
+            media_type="application/rss+xml",
+        )
+
+    @app.get("/fixture/source/{source_id}", include_in_schema=False)
+    async def local_source(source_id: int):
+        return Response(
+            f"<html><head><title>Fixture {source_id}</title></head>"
+            "<body><article><p>Local deterministic news source.</p></article></body></html>",
+            media_type="text/html",
+        )
+
+
 def make_app(url: str):
     import httpx
-    from fastapi.responses import Response
-    from sqlalchemy import select
 
     from app.core import db
     from app.core.config import settings
     from app.main import create_app, lifespan
-    from app.models import Article, Feed, Story, StoryRevision, StoryState, User, UserFeed
     from app.services import chat, llm_client, mailnews, process, readeck, vectorstore
 
     async def embed_question(question):
@@ -121,65 +217,7 @@ def make_app(url: str):
                             "fetch_fulltext": False, "backfill_days": 0,
                         })
                         response.raise_for_status()
-                    async for session in db.get_session():
-                        reader = await session.scalar(
-                            select(User).where(User.username == READER["username"])
-                        )
-                        rss = await session.get(Feed, 1)
-                        mail = Feed(
-                            url="newsletter:newsletter@example.invalid",
-                            title="Apple Mail", kind="mail",
-                            sender_email="newsletter@example.invalid",
-                            fetch_fulltext=False, email_count=3,
-                        )
-                        session.add(mail)
-                        await session.flush()
-                        for index, feed in enumerate([rss, mail], start=1):
-                            story = Story(
-                                id=index,
-                                title=f"Apple contract {'RSS' if index == 1 else 'mail'} story",
-                                summary="Updated RSS facts." if index == 1 else "Newsletter intro.",
-                                category="Tech" if index == 1 else "Science",
-                                version=2 if index == 1 else 1,
-                                first_seen_at=STAMP, last_updated_at=STAMP,
-                            )
-                            session.add(story)
-                            await session.flush()
-                            session.add(Article(
-                                id=index, feed_id=feed.id, guid=f"seed-{index}",
-                                url=f"{url}/fixture/source/{index}",
-                                title="RSS source" if index == 1 else "Newsletter source",
-                                raw_content=story.summary, full_text=story.summary,
-                                summary=story.summary, category=story.category, language="en",
-                                newsletter_intro=story.summary if index == 2 else None,
-                                story_id=story.id, processing_state="clustered",
-                                published_at=STAMP if index == 1 else None, fetched_at=STAMP,
-                            ))
-                            await store.upsert_story_centroid(
-                                story.id, [1.0, 0.0, 0.0] if index == 1 else [0.0, 1.0, 0.0]
-                            )
-                            await store.upsert_article(
-                                index, [1.0, 0.0, 0.0] if index == 1 else [0.0, 1.0, 0.0]
-                            )
-                        session.add_all([
-                            UserFeed(user_id=reader.id, feed_id=rss.id),
-                            UserFeed(user_id=reader.id, feed_id=mail.id),
-                            UserFeed(user_id=1, feed_id=mail.id),
-                            StoryRevision(
-                                story_id=1, version=1, summary="Original RSS facts.",
-                                created_at=STAMP,
-                            ),
-                            StoryRevision(
-                                story_id=1, version=2, summary="Updated RSS facts.",
-                                created_at=STAMP,
-                            ),
-                            StoryState(
-                                user_id=reader.id, story_id=1, is_read=True,
-                                read_at_version=1, read_at=STAMP,
-                            ),
-                        ])
-                        await session.commit()
-                        break
+                    await _seed_database(url, store)
                     print(url, flush=True)
                     print(f"{READER['username']} / {READER['password']}", flush=True)
                     print(f"{ADMIN['username']} / {ADMIN['password']}", flush=True)
@@ -192,33 +230,7 @@ def make_app(url: str):
     app = create_app()
     app.router.lifespan_context = fixture_lifespan
 
-    @app.get("/fixture/identity", include_in_schema=False)
-    async def fixture_identity():
-        return {"fixture": "newsgator-apple-smoke", "isolated": True}
-
-    @app.get("/fixture/rss", include_in_schema=False)
-    async def local_rss(client: str = ""):
-        suffix = "?" + urlencode({"client": client}) if client else ""
-        source = escape(url + "/fixture/source/3" + suffix)
-        guid = escape("local-ingest-" + (client or "1"))
-        return Response(
-            '<?xml version="1.0"?><rss version="2.0"><channel>'
-            '<title>Apple RSS</title><link>' + url
-            + '</link><description>Local fixture</description>'
-            '<item><guid>' + guid + '</guid><title>Locally ingested RSS item</title>'
-            '<link>' + source + '</link>'
-            '<description>Facts fetched through actual local HTTP RSS ingestion.</description>'
-            '</item></channel></rss>',
-            media_type="application/rss+xml",
-        )
-
-    @app.get("/fixture/source/{source_id}", include_in_schema=False)
-    async def local_source(source_id: int):
-        return Response(
-            f"<html><head><title>Fixture {source_id}</title></head>"
-            "<body><article><p>Local deterministic news source.</p></article></body></html>",
-            media_type="text/html",
-        )
+    _add_fixture_routes(app, url)
 
     assert settings.environment == "test"
     return app

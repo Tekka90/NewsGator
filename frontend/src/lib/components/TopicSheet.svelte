@@ -5,7 +5,7 @@
   import { removeRuleAsking } from '#lib/ruleRemoval';
   import type { Topic, TopicDuration, TopicMode, TopicPreview } from '#lib/types';
 
-  let {
+  const {
     topic,
     onclose,
     onchange
@@ -68,7 +68,7 @@
 <div class="sheet" role="dialog" aria-label={topic.label}>
   <h3>{topic.label}</h3>
   <div class="statebadges">
-    {#each stateBadges as mode}
+    {#each stateBadges as mode (mode)}
       <span class="statebadge {mode}">
         {$t(mode === 'follow' ? 'topics.state_followed' : 'topics.state_muted')}
       </span>

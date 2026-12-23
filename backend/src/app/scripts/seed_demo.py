@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import Base, get_engine, init_engine
@@ -41,8 +42,10 @@ init_engine(settings.database_url)
 
 IMAGE_DIR = Path("demo_assets/img")
 IMAGE_BASE = "http://localhost:8899/img"
+ESTIMATED_USAGE_RATE = 0.08
+STORY_LINKED_USAGE_RATE = 0.6
 
-rng = random.Random(42)
+rng = np.random.default_rng(42)
 now = datetime.now(UTC)
 
 FEEDS = [
@@ -216,6 +219,121 @@ def svg_urls() -> list[str]:
     return urls
 
 
+async def _seed_stories(
+    s: AsyncSession, admin: User, feeds: list[Feed], images: list[str]
+) -> list[Story]:
+    img_i = 0
+    stories: list[Story] = []
+    for title, summary, cat, version, has_img, state, arts in STORIES:
+        pub_base = now - timedelta(hours=max(a[2] for a in arts))
+        story_img = images[img_i % len(images)] if has_img else None
+        if has_img:
+            img_i += 1
+        story = Story(
+            title=title, summary=summary, category=cat, version=version,
+            image_url=story_img, first_seen_at=pub_base,
+            last_updated_at=now - timedelta(hours=min(a[2] for a in arts) * 0.4),
+        )
+        s.add(story)
+        await s.flush()
+        for v in range(1, version):
+            s.add(StoryRevision(
+                story_id=story.id, version=v,
+                summary=summary[: int(len(summary) * (0.55 + 0.15 * v))] + "…",
+                created_at=pub_base + timedelta(hours=3 * v),
+            ))
+        for feed_idx, lang, hours_ago, atitle in arts:
+            take = f"[{feeds[feed_idx].title}] take: {summary[:110]}…"
+            s.add(Article(
+                feed_id=feeds[feed_idx].id,
+                guid=f"demo-{story.id}-{feed_idx}",
+                url=f"https://{ARTICLE_HOSTS[feed_idx]}/articles/{abs(hash(atitle)) % 10**8}",
+                title=atitle, language=lang, summary=take,
+                full_text=f"Full text of “{atitle}”.\n\n{summary}\n\n(demo content)",
+                category=cat, story_id=story.id, processing_state="clustered",
+                image_url=story_img, published_at=now - timedelta(hours=hours_ago),
+            ))
+        if state == "read":
+            s.add(StoryState(user_id=admin.id, story_id=story.id, is_read=True,
+                             read_at_version=version, read_at=now - timedelta(hours=2)))
+        elif state == "updated":
+            s.add(StoryState(user_id=admin.id, story_id=story.id, is_read=True,
+                             read_at_version=version - 1, read_at=now - timedelta(hours=20)))
+        stories.append(story)
+    return stories
+
+
+def _seed_events(s: AsyncSession) -> None:
+    # --- activity events (last ~3 hours) ---
+    events: list[tuple[str, str, dict[str, object], float]] = [
+        ("ingest", "feed_poll_start", {"feed": "Le Monde"}, 3.0),
+        ("ingest", "feed_poll", {"feed": "Le Monde", "new_entries": 12}, 2.98),
+        ("ingest", "feed_poll", {"feed": "BBC News — World", "new_entries": 8}, 2.95),
+        ("fulltext", "fulltext_fetch",
+         {"article_id": 4817, "path": "direct", "image_recovered": True}, 2.9),
+        ("llm", "summarize_start", {"article_id": 4817}, 2.88),
+        ("llm", "summarize_done",
+         {"article_id": 4817, "latency_ms": 1830, "model": "qwen3-32b-mlx"}, 2.87),
+        ("llm", "embed_done", {"article_id": 4817, "latency_ms": 120}, 2.86),
+        ("cluster", "decision",
+         {"article_id": 4817, "decision": "attach", "story_id": 1, "similarity": 0.91}, 2.85),
+        ("cluster", "story_update", {"story_id": 1, "version": 4, "reason": "new facts"}, 2.84),
+        ("ingest", "feed_poll", {"feed": "Ars Technica", "new_entries": 5}, 2.1),
+        ("fulltext", "fulltext_fetch", {"article_id": 4820, "path": "direct"}, 2.0),
+        ("llm", "summarize_done",
+         {"article_id": 4820, "latency_ms": 2140, "model": "qwen3-32b-mlx"}, 1.95),
+        ("cluster", "decision",
+         {"article_id": 4820, "decision": "new", "similarity": 0.62}, 1.94),
+        ("share", "prepare_done", {"story_id": 3, "language": "fr", "latency_ms": 1620}, 1.2),
+        ("ingest", "feed_poll", {"feed": "Frandroid", "new_entries": 3}, 0.9),
+        ("ingest", "backfill_skipped", {"feed": "Hacker News", "skipped": 4}, 0.8),
+        ("retention", "purge_done", {"articles_removed": 87, "stories_removed": 11}, 0.5),
+        ("ingest", "feed_poll", {"feed": "The Guardian — World", "new_entries": 9}, 0.2),
+    ]
+    for component, action, detail, hours_ago in events:
+        s.add(ActivityEvent(
+            ts=now - timedelta(hours=hours_ago), component=component,
+            action=action, detail=json.dumps(detail),
+            level="warn" if action == "backfill_skipped" else "info",
+        ))
+
+
+def _seed_usage(s: AsyncSession, feeds: list[Feed], stories: list[Story]) -> None:
+    # --- two weeks of LLM usage ---
+    kinds_chat = [("summarize", 26, 1100, 320), ("pairwise", 12, 700, 60),
+                  ("merge", 4, 2100, 480), ("headline", 4, 900, 40),
+                  ("novelty", 3, 600, 90), ("share_translate", 1, 800, 260)]
+    for day in range(14):
+        date = now - timedelta(days=13 - day)
+        scale = 0.6 + rng.random() * 0.8
+        for kind, base_n, ptok, ctok in kinds_chat:
+            for _ in range(max(1, int(base_n * scale))):
+                p = int(ptok * (0.7 + rng.random() * 0.6))
+                c = int(ctok * (0.7 + rng.random() * 0.6))
+                est = rng.random() < ESTIMATED_USAGE_RATE
+                s.add(LLMUsage(
+                    ts=date - timedelta(hours=rng.random() * 14), kind=kind,
+                    endpoint="chat", model="qwen3-32b-mlx",
+                    prompt_tokens=None if est else p, completion_tokens=None if est else c,
+                    total_tokens=None if est else p + c, estimated=est,
+                    latency_ms=int(800 + rng.random() * 1800),
+                    feed_id=feeds[int(rng.integers(len(feeds)))].id,
+                    story_id=(
+                        stories[int(rng.integers(len(stories)))].id
+                        if rng.random() < STORY_LINKED_USAGE_RATE
+                        else None
+                    ),
+                ))
+        for _ in range(max(2, int(30 * scale))):
+            p = int(420 * (0.7 + rng.random() * 0.6))
+            s.add(LLMUsage(
+                ts=date - timedelta(hours=rng.random() * 14), kind="embed",
+                endpoint="embed", model="bge-m3", prompt_tokens=p,
+                total_tokens=p, latency_ms=int(40 + rng.random() * 160),
+                feed_id=feeds[int(rng.integers(len(feeds)))].id,
+            ))
+
+
 async def main() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
@@ -241,107 +359,9 @@ async def main() -> None:
         s.add_all(feeds)
         await s.flush()
 
-        img_i = 0
-        stories: list[Story] = []
-        for title, summary, cat, version, has_img, state, arts in STORIES:
-            pub_base = now - timedelta(hours=max(a[2] for a in arts))
-            story_img = images[img_i % len(images)] if has_img else None
-            if has_img:
-                img_i += 1
-            story = Story(
-                title=title, summary=summary, category=cat, version=version,
-                image_url=story_img, first_seen_at=pub_base,
-                last_updated_at=now - timedelta(hours=min(a[2] for a in arts) * 0.4),
-            )
-            s.add(story)
-            await s.flush()
-            for v in range(1, version):
-                s.add(StoryRevision(
-                    story_id=story.id, version=v,
-                    summary=summary[: int(len(summary) * (0.55 + 0.15 * v))] + "…",
-                    created_at=pub_base + timedelta(hours=3 * v),
-                ))
-            for feed_idx, lang, hours_ago, atitle in arts:
-                take = f"[{feeds[feed_idx].title}] take: {summary[:110]}…"
-                s.add(Article(
-                    feed_id=feeds[feed_idx].id,
-                    guid=f"demo-{story.id}-{feed_idx}",
-                    url=f"https://{ARTICLE_HOSTS[feed_idx]}/articles/{abs(hash(atitle)) % 10**8}",
-                    title=atitle, language=lang, summary=take,
-                    full_text=f"Full text of “{atitle}”.\n\n{summary}\n\n(demo content)",
-                    category=cat, story_id=story.id, processing_state="clustered",
-                    image_url=story_img, published_at=now - timedelta(hours=hours_ago),
-                ))
-            if state == "read":
-                s.add(StoryState(user_id=admin.id, story_id=story.id, is_read=True,
-                                 read_at_version=version, read_at=now - timedelta(hours=2)))
-            elif state == "updated":
-                s.add(StoryState(user_id=admin.id, story_id=story.id, is_read=True,
-                                 read_at_version=version - 1, read_at=now - timedelta(hours=20)))
-            stories.append(story)
-
-        # --- activity events (last ~3 hours) ---
-        events: list[tuple[str, str, dict[str, object], float]] = [
-            ("ingest", "feed_poll_start", {"feed": "Le Monde"}, 3.0),
-            ("ingest", "feed_poll", {"feed": "Le Monde", "new_entries": 12}, 2.98),
-            ("ingest", "feed_poll", {"feed": "BBC News — World", "new_entries": 8}, 2.95),
-            ("fulltext", "fulltext_fetch",
-             {"article_id": 4817, "path": "direct", "image_recovered": True}, 2.9),
-            ("llm", "summarize_start", {"article_id": 4817}, 2.88),
-            ("llm", "summarize_done",
-             {"article_id": 4817, "latency_ms": 1830, "model": "qwen3-32b-mlx"}, 2.87),
-            ("llm", "embed_done", {"article_id": 4817, "latency_ms": 120}, 2.86),
-            ("cluster", "decision",
-             {"article_id": 4817, "decision": "attach", "story_id": 1, "similarity": 0.91}, 2.85),
-            ("cluster", "story_update", {"story_id": 1, "version": 4, "reason": "new facts"}, 2.84),
-            ("ingest", "feed_poll", {"feed": "Ars Technica", "new_entries": 5}, 2.1),
-            ("fulltext", "fulltext_fetch", {"article_id": 4820, "path": "direct"}, 2.0),
-            ("llm", "summarize_done",
-             {"article_id": 4820, "latency_ms": 2140, "model": "qwen3-32b-mlx"}, 1.95),
-            ("cluster", "decision",
-             {"article_id": 4820, "decision": "new", "similarity": 0.62}, 1.94),
-            ("share", "prepare_done", {"story_id": 3, "language": "fr", "latency_ms": 1620}, 1.2),
-            ("ingest", "feed_poll", {"feed": "Frandroid", "new_entries": 3}, 0.9),
-            ("ingest", "backfill_skipped", {"feed": "Hacker News", "skipped": 4}, 0.8),
-            ("retention", "purge_done", {"articles_removed": 87, "stories_removed": 11}, 0.5),
-            ("ingest", "feed_poll", {"feed": "The Guardian — World", "new_entries": 9}, 0.2),
-        ]
-        for component, action, detail, hours_ago in events:
-            s.add(ActivityEvent(
-                ts=now - timedelta(hours=hours_ago), component=component,
-                action=action, detail=json.dumps(detail),
-                level="warn" if action == "backfill_skipped" else "info",
-            ))
-
-        # --- two weeks of LLM usage ---
-        kinds_chat = [("summarize", 26, 1100, 320), ("pairwise", 12, 700, 60),
-                      ("merge", 4, 2100, 480), ("headline", 4, 900, 40),
-                      ("novelty", 3, 600, 90), ("share_translate", 1, 800, 260)]
-        for day in range(14):
-            date = now - timedelta(days=13 - day)
-            scale = 0.6 + rng.random() * 0.8
-            for kind, base_n, ptok, ctok in kinds_chat:
-                for _ in range(max(1, int(base_n * scale))):
-                    p = int(ptok * (0.7 + rng.random() * 0.6))
-                    c = int(ctok * (0.7 + rng.random() * 0.6))
-                    est = rng.random() < 0.08
-                    s.add(LLMUsage(
-                        ts=date - timedelta(hours=rng.random() * 14), kind=kind,
-                        endpoint="chat", model="qwen3-32b-mlx",
-                        prompt_tokens=None if est else p, completion_tokens=None if est else c,
-                        total_tokens=None if est else p + c, estimated=est,
-                        latency_ms=int(800 + rng.random() * 1800),
-                        feed_id=rng.choice(feeds).id,
-                        story_id=rng.choice(stories).id if rng.random() < 0.6 else None,
-                    ))
-            for _ in range(max(2, int(30 * scale))):
-                p = int(420 * (0.7 + rng.random() * 0.6))
-                s.add(LLMUsage(
-                    ts=date - timedelta(hours=rng.random() * 14), kind="embed",
-                    endpoint="embed", model="bge-m3", prompt_tokens=p,
-                    total_tokens=p, latency_ms=int(40 + rng.random() * 160),
-                    feed_id=rng.choice(feeds).id,
-                ))
+        stories = await _seed_stories(s, admin, feeds, images)
+        _seed_events(s)
+        _seed_usage(s, feeds, stories)
 
         await s.commit()
         print("Demo database seeded.")

@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from xml.etree.ElementTree import fromstring
 
@@ -295,22 +296,23 @@ async def test_session_token_for_deleted_user_is_rejected(client: AsyncClient, d
     assert r.json()["detail"] == "Not authenticated"
 
 
-def test_commit_prefers_env_and_degrades_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_commit_prefers_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_COMMIT", "abcdef1234567890")
     assert ops._commit() == "abcdef123456"
-    monkeypatch.delenv("GIT_COMMIT")
 
-    def no_git(*_a: object, **_k: object) -> None:
-        raise FileNotFoundError
 
-    monkeypatch.setattr(ops.subprocess, "run", no_git)
-    assert ops._commit() == "unknown"
-    monkeypatch.setattr(ops.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout="  \n"))
-    assert ops._commit() == "unknown"
-    monkeypatch.setattr(
-        ops.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout="1a2b3c4\n")
-    )
-    assert ops._commit() == "1a2b3c4"
+def test_head_sha_resolves_loose_packed_and_detached_refs(tmp_path: Path) -> None:
+    git = tmp_path / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    assert ops._head_sha(git) is None  # unborn branch
+    packed = "# pack-refs\n1a2b3c4d5e main-not\n9f8e7d6c5b refs/heads/main\n"
+    (git / "packed-refs").write_text(packed)
+    assert ops._head_sha(git) == "9f8e7d6c5b"
+    (git / "refs" / "heads" / "main").write_text("1a2b3c4d5e6f\n")
+    assert ops._head_sha(git) == "1a2b3c4d5e6f"
+    (git / "HEAD").write_text("deadbeefcafe\n")
+    assert ops._head_sha(git) == "deadbeefcafe"
 
 
 async def test_health_is_public_and_reports_features(client: AsyncClient) -> None:

@@ -878,3 +878,184 @@ async def test_set_aside_follow_and_saved_override(
     await client.post(f"/api/topics/{topic_id}/rules", json={"mode": "follow"})
     assert len((await client.get("/api/stories")).json()) == 7
     assert (await client.get("/api/stories/counts")).json()["ignored"] == 0
+
+
+async def test_radar_without_feeds_is_empty(client: AsyncClient, db_session, store) -> None:
+    await setup_admin(client)
+    assert (await client.get("/api/topics")).json() == []
+    assert (await client.get("/api/topics", params={"all": "true"})).json() == []
+
+
+async def test_radar_metrics_with_old_read_and_stale_stories(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    ids = await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        old = utcnow() - timedelta(days=5)
+        for sid, age in ((ids[0], old), (ids[1], old - timedelta(days=1))):
+            story = await s.get(Story, sid)
+            assert story is not None
+            story.last_updated_at = age
+        s.add(StoryState(user_id=1, story_id=ids[2], is_read=True, read_at_version=1))
+        await s.commit()
+    topic = (await client.get("/api/topics", params={"all": "true"})).json()[0]
+    assert topic["story_count"] == 5 and topic["recent_count"] == 3
+    assert topic["unread_count"] == 4
+    group = (await client.get("/api/topic-groups")).json()[0]
+    assert group["story_count"] == 5 and group["recent_count"] == 3
+    assert group["unread_count"] == 4 and group["last_story_at"] is not None
+
+
+async def test_radar_topic_without_window_stories_uses_stored_last_story(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    ids = await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        for sid in ids:
+            story = await s.get(Story, sid)
+            assert story is not None
+            story.last_updated_at = utcnow() - timedelta(days=90)
+        topic = (await s.scalars(select(Topic))).one()
+        stored = topic.last_story_at
+        await s.commit()
+    listed = (await client.get("/api/topics", params={"all": "true"})).json()
+    assert listed[0]["story_count"] == 0 and listed[0]["recent_count"] == 0
+    assert listed[0]["last_story_at"] == stored.isoformat()
+    group = (await client.get("/api/topic-groups")).json()[0]
+    assert group["story_count"] == 0 and group["last_story_at"] is None
+
+
+async def test_groups_without_feeds_and_member_rule_counts(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _seed_topic(db_session, store, 3, 10)
+    await _discover(db_session)
+    topics = (await client.get("/api/topics", params={"all": "true"})).json()
+    first, second = topics[0], topics[1]
+    await client.post(f"/api/topics/{first['id']}/rules", json={"mode": "mute"})
+    await client.post(f"/api/topics/{second['id']}/rules", json={"mode": "follow"})
+    async with db_session() as s:
+        for rule in (await s.scalars(select(TopicRule))).all():
+            if rule.mode == "follow":
+                rule.mode = "other"
+        await s.commit()
+    groups = {g["id"]: g for g in (await client.get("/api/topic-groups")).json()}
+    assert sorted(g["muted_topic_count"] for g in groups.values()) == [0, 1]
+    assert sum(g["followed_topic_count"] for g in groups.values()) == 0
+    # a rule on a topic that left its group is ignored
+    async with db_session() as s:
+        for topic in (await s.scalars(select(Topic))).all():
+            topic.group_id = None
+        await s.commit()
+    groups = (await client.get("/api/topic-groups")).json()
+    assert all(g["muted_topic_count"] == 0 and g["topic_count"] == 0 for g in groups)
+
+
+async def test_groups_unread_is_empty_when_user_has_no_feed(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        for uf in (await s.scalars(select(UserFeed))).all():
+            await s.delete(uf)
+        await s.commit()
+    groups = (await client.get("/api/topic-groups")).json()
+    assert groups[0]["unread_count"] == 0 and groups[0]["story_count"] == 5
+
+
+async def test_refresh_topics_disabled_reports_zeroes(
+    db_session, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "topics_enabled", False)
+    assert await _discover(db_session) == {
+        "created": 0,
+        "faded": 0,
+        "rules_expired": 0,
+        "assigned": 0,
+    }
+
+
+async def test_refresh_ignores_topic_with_other_dimension(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    async with db_session() as s:
+        s.add(
+            Topic(
+                label="Odd",
+                description="",
+                label_language="en",
+                centroid=topics_svc.encode([1.0, 0.0, 0.0, 0.0]),
+                story_count=0,
+                source_count=0,
+                last_story_at=utcnow(),
+            )
+        )
+        await s.commit()
+    report = await _discover(db_session)
+    assert report["created"] == 1 and report["assigned"] == 5 and report["faded"] == 0
+
+
+async def test_group_keeps_identity_by_centroid_and_relabels_when_changed(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        group = (await s.scalars(select(TopicGroup))).one()
+        gid = group.id
+        group.label = "Custom"
+        group.description = "kept"
+        topic = (await s.scalars(select(Topic))).one()
+        label = topic.label
+        topic.group_id = None
+        await s.commit()
+    report = await _discover(db_session)
+    assert report["groups_created"] == 0 and report["groups_deleted"] == 0
+    assert report["groups_relabeled"] == 1
+    async with db_session() as s:
+        group = (await s.scalars(select(TopicGroup))).one()
+        topic = (await s.scalars(select(Topic))).one()
+    assert group.id == gid and group.label == label and group.description == ""
+    assert topic.group_id == gid
+
+
+async def test_group_with_unchanged_members_keeps_its_custom_label(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    await _seed(db_session, store)
+    await _discover(db_session)
+    async with db_session() as s:
+        group = (await s.scalars(select(TopicGroup))).one()
+        group.label = "Custom"
+        await s.commit()
+    report = await _discover(db_session)
+    assert report["groups_relabeled"] == 0 and report["groups_created"] == 0
+    async with db_session() as s:
+        assert (await s.scalars(select(TopicGroup))).one().label == "Custom"
+
+
+async def test_radar_covered_unread_skips_read_stories(
+    client: AsyncClient, db_session, store
+) -> None:
+    await setup_admin(client)
+    ids = await _seed(db_session, store)
+    await _discover(db_session)
+    topic_id = (await client.get("/api/topics")).json()[0]["id"]
+    await client.post(f"/api/topics/{topic_id}/rules", json={"mode": "follow"})
+    async with db_session() as s:
+        s.add(StoryState(user_id=1, story_id=ids[0], is_read=True, read_at_version=1))
+        await s.commit()
+    topic = (await client.get("/api/topics")).json()[0]
+    assert topic["covered_story_count"] == 5 and topic["covered_unread_count"] == 4

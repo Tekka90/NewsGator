@@ -11,7 +11,8 @@ Rows are appended to the caller's session and committed with the caller's
 existing commit (every call site commits right after), so no extra round trip.
 """
 
-from typing import TYPE_CHECKING
+import logging
+from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,8 @@ from app.services import llm_client
 
 if TYPE_CHECKING:
     from app.models import Article
+
+logger = logging.getLogger(__name__)
 
 # Rough chars-per-token heuristic for servers that omit `usage` (user decision:
 # estimate with a visible warning rather than store nulls).
@@ -30,6 +33,13 @@ def _est_tokens(chars: int) -> int | None:
     return max(chars // CHARS_PER_TOKEN, 1) if chars > 0 else None
 
 
+class UsageContext(TypedDict, total=False):
+    article: "Article | None"
+    story_id: int | None
+    prompt_chars: int
+    completion_chars: int
+
+
 def record(
     session: AsyncSession,
     kind: str,
@@ -37,26 +47,26 @@ def record(
     endpoint: str,
     model: str,
     latency_ms: int,
-    article: "Article | None" = None,
-    story_id: int | None = None,
-    prompt_chars: int = 0,
-    completion_chars: int = 0,
+    **context: Unpack[UsageContext],
 ) -> None:
     """Append one usage row for the LLM call that just ran in this task.
 
     `article` denormalizes feed_id at insert time so per-source stats survive
     retention/feed deletion. Never raises — metrics must not break the pipeline.
     """
+    article = context.get("article")
+    story_id = context.get("story_id")
+    prompt_chars = context.get("prompt_chars", 0)
+    completion_chars = context.get("completion_chars", 0)
     try:
         u = llm_client.last_usage.get()
         estimated = u is None or u.get("total_tokens") is None
-        if estimated:
+        if u is None or estimated:
             prompt = _est_tokens(prompt_chars)
             completion = _est_tokens(completion_chars)
             total = (prompt or 0) + (completion or 0) or None
             cached = reasoning = None
         else:
-            assert u is not None
             prompt = u.get("prompt_tokens")
             completion = u.get("completion_tokens")
             total = u.get("total_tokens")
@@ -80,4 +90,4 @@ def record(
             )
         )
     except Exception:  # metrics must never break the pipeline
-        pass
+        logger.debug("usage metrics recording failed", exc_info=True)

@@ -17,9 +17,9 @@ from app.services.vectorstore import (
 
 @pytest.fixture(autouse=True)
 def _reset_store(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(vectorstore, "_store", None)
+    monkeypatch.setattr(vectorstore._holder, "store", None)
     yield
-    monkeypatch.setattr(vectorstore, "_store", None)
+    monkeypatch.setattr(vectorstore._holder, "store", None)
 
 
 def _vec(*head: float) -> list[float]:
@@ -82,7 +82,7 @@ async def test_get_vector_store_selection(db_session, monkeypatch) -> None:
     async with db_session() as s:
         store = get_vector_store(s)
         assert isinstance(store, SqliteVecStore)
-        assert vectorstore._store is None  # per-session store is never cached
+        assert vectorstore._holder.store is None  # per-session store is never cached
 
     # without a session: in-memory fallback, cached
     mem = get_vector_store()
@@ -112,14 +112,13 @@ async def test_init_vector_store_sqlite_vec_creates_tables(db_session, monkeypat
         assert isinstance(store, SqliteVecStore)
         await store.upsert_article(3, _vec(2.0))
         assert await store.get_article_vector(3) is not None
-        assert vectorstore._store is None
-
+        assert vectorstore._holder.store is None
 
 async def test_init_vector_store_defaults_to_memory(monkeypatch) -> None:
     monkeypatch.setattr(settings, "vector_backend", "sqlite_vec")
     store = await init_vector_store(None)
     assert isinstance(store, InMemoryVectorStore)
-    assert vectorstore._store is store
+    assert vectorstore._holder.store is store
 
 
 async def test_init_vector_store_qdrant_failure_degrades_to_memory(monkeypatch) -> None:
@@ -135,7 +134,7 @@ async def test_init_vector_store_qdrant_failure_degrades_to_memory(monkeypatch) 
     monkeypatch.setattr(qdrant_store.QdrantVectorStore, "ensure_collections", boom)
     with pytest.raises(RuntimeError, match="unreachable"):
         await init_vector_store()
-    assert isinstance(vectorstore._store, InMemoryVectorStore)
+    assert isinstance(vectorstore._holder.store, InMemoryVectorStore)
 
 
 async def test_init_vector_store_qdrant_success(monkeypatch) -> None:
@@ -151,4 +150,4 @@ async def test_init_vector_store_qdrant_success(monkeypatch) -> None:
     monkeypatch.setattr(qdrant_store.QdrantVectorStore, "ensure_collections", ok)
     store = await init_vector_store()
     assert isinstance(store, qdrant_store.QdrantVectorStore)
-    assert vectorstore._store is store
+    assert vectorstore._holder.store is store
