@@ -23,6 +23,7 @@ dependencies = [
     "apscheduler>=3.10",
     "openai>=1.40",
     "langdetect>=1.0.9",
+    "spacy>=3.8",  # POS filtering for trending words (api/trending.py); small per-language models
     "sqlite-vec>=0.1",
     # Pin to match common self-hosted Qdrant servers (1.17.x); a much newer
     # client warns/fails against older servers (check_compatibility).

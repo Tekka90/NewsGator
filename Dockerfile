@@ -29,6 +29,11 @@ COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./
 RUN uv pip install --system --no-cache .
 
+# spaCy POS models for trending words (api/trending.py), baked in so the
+# endpoint never downloads at runtime. ~15-50 MB each — drop the ones for
+# languages you do not subscribe feeds in.
+RUN set -e; for m in en pl de fr es it pt nl; do python -m spacy download ${m}_core_news_sm; done
+
 # frontend bundle served by adapter-node
 COPY --from=frontend /app/frontend/build ./frontend/build
 COPY --from=frontend /app/frontend/package.json ./frontend/package.json

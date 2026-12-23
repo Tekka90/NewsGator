@@ -1,18 +1,40 @@
 """Trending words API: window bucketing, multilingual stopwords, ranking."""
 
+import importlib.util
+import subprocess
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from typing import Any, cast
 
+import pytest
+import spacy
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.conftest import setup_admin
 
+from app.api import trending
+from app.core.config import settings
 from app.models import Article, Feed, UserFeed, utcnow
+
+_PL_MODEL_INSTALLED = importlib.util.find_spec("pl_core_news_sm") is not None
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_pos(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep trending tests hermetic: no spaCy model is loaded or downloaded
+    unless a test opts in (the Polish end-to-end test does)."""
+    monkeypatch.setattr(settings, "trending_pos_enabled", False)
+    trending._nlp_cache.clear()
+    trending._token_cache.clear()
+    yield
+    trending._nlp_cache.clear()
+    trending._token_cache.clear()
+
 
 SeedItem = tuple[datetime | None, str, str | None]  # (published_at, title, headline)
 
 
-async def _seed(factory: async_sessionmaker[AsyncSession], items: list[SeedItem]) -> None:
+async def _seed(factory: async_sessionmaker[AsyncSession], items: Sequence[SeedItem]) -> None:
     async with factory() as s:
         feed = Feed(url="https://trending.example.com/rss")
         s.add(feed)
@@ -171,10 +193,11 @@ async def test_window_boundary_excludes_old_articles(
     assert neon["articles"] == 1
 
 
-async def test_short_single_words_excluded(
+async def test_short_single_words_included(
     client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Single words need more than 3 characters; bigrams keep short parts."""
+    """Short words (2-3 chars) rank as unigrams too — no length threshold;
+    the >=2 mention floor keeps one-off noise out."""
     now = utcnow()
     await setup_admin(client)
     await _seed(
@@ -186,13 +209,19 @@ async def test_short_single_words_excluded(
     )
     payload = await _get(client, days=3)
 
-    assert _item(payload, "unigrams", "usa") is None  # 3 chars is not >3
-    assert _item(payload, "unigrams", "ai") is None  # 2 chars
+    usa = _item(payload, "unigrams", "usa")
+    assert usa is not None  # 3 chars — no >3 threshold anymore
+    assert usa["count"] == 2
+    ai = _item(payload, "unigrams", "ai")
+    assert ai is not None  # 2 chars
+    assert ai["count"] == 2
     governance = _item(payload, "unigrams", "governance")
     assert governance is not None
     assert governance["count"] == 2
+    # one-off words stay out via the mention floor, not via length
+    assert _item(payload, "unigrams", "plan") is None
     bigram = _item(payload, "bigrams", "usa ai")
-    assert bigram is not None  # bigrams keep the short words
+    assert bigram is not None
     assert bigram["count"] == 2
 
 
@@ -268,24 +297,201 @@ async def test_no_feeds_returns_empty_payload(
 async def test_samples_are_newest_first(
     client: AsyncClient, db_session: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Each term shows at most 3 samples and they must be the newest articles."""
+    """Each term shows at most 10 samples and they must be the newest articles."""
     now = utcnow()
     await setup_admin(client)
+    ordinals = [
+        "pierwsze",
+        "drugie",
+        "trzecie",
+        "czwarte",
+        "piąte",
+        "szóste",
+        "siódme",
+        "ósme",
+        "dziewiąte",
+        "dziesiąte",
+        "jedenaste",
+    ]
+    # 11 articles per term: a term appearing in every seeded article would trip
+    # the background-term cap (terms in >half the window's articles are dropped),
+    # so the second term keeps the cap from filtering the one under test
     await _seed(
         db_session,
         [
-            (now - timedelta(hours=1), "Kartofle pierwsze", None),
-            (now - timedelta(hours=2), "Kartofle drugie", None),
-            (now - timedelta(hours=3), "Kartofle trzecie", None),
-            (now - timedelta(hours=4), "Kartofle czwarte", None),  # oldest → dropped
+            (now - timedelta(hours=i + 1), f"Kartofle {ordinal}", None)
+            for i, ordinal in enumerate(ordinals)
+        ]
+        + [
+            (now - timedelta(hours=i + 13), f"Marchewka {ordinal}", None)
+            for i, ordinal in enumerate(ordinals)
         ],
     )
     payload = await _get(client, days=3)
     kartofle = _item(payload, "unigrams", "kartofle")
     assert kartofle is not None
-    assert kartofle["count"] == 4
+    assert kartofle["count"] == 11
     assert [s["title"] for s in kartofle["samples"]] == [
-        "Kartofle pierwsze",
-        "Kartofle drugie",
-        "Kartofle trzecie",
+        f"Kartofle {ordinal}" for ordinal in ordinals[:10]
     ]
+
+
+# --- POS filtering (trending_pos_enabled) ----------------------------------
+
+
+def _fake_nlp(tags: dict[str, str], lemmas: dict[str, str] | None = None) -> Any:
+    """Minimal spaCy-like pipeline: tags each whitespace-separated word by lookup."""
+
+    class _Token:
+        def __init__(self, text: str, pos: str, lemma: str) -> None:
+            self.text = text
+            self.pos_ = pos
+            self.lemma_ = lemma
+
+    class _Nlp:
+        def __call__(self, text: str) -> list[_Token]:
+            return [
+                _Token(word, tags.get(word, "X"), (lemmas or {}).get(word, word))
+                for word in text.split()
+            ]
+
+    return _Nlp()
+
+
+def test_article_tokens_keeps_only_nouns_and_verbs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    monkeypatch.setattr(
+        trending,
+        "_get_nlp",
+        lambda lang: _fake_nlp(
+            {
+                "Prezydent": "PROPN",
+                "widzi": "VERB",
+                "miasto": "NOUN",
+                "szybko": "ADV",
+                "w": "ADP",
+                "42": "NOUN",  # digits are dropped even with a kept tag
+                "nie": "NOUN",  # the stopword list must NOT apply on the POS path
+                "jest": "AUX",  # copula: dropped by tag
+                "może": "VERB",  # modal verb: dropped by lemma, not by tag
+            },
+            lemmas={"może": "móc"},
+        ),
+    )
+    tokens = trending._article_tokens("Prezydent szybko widzi miasto w 42 nie jest może", "pl")
+    assert tokens == ["prezydent", "widzi", "miasto", "nie"]
+
+
+def test_article_tokens_uses_stored_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    asked: list[str | None] = []
+    detected: list[str] = []
+
+    def fake_get_nlp(lang: str | None) -> None:
+        asked.append(lang)
+
+    def fake_detect(text: str) -> str:
+        detected.append(text)
+        return "en"
+
+    monkeypatch.setattr(trending, "_get_nlp", fake_get_nlp)
+    monkeypatch.setattr(trending, "detect", fake_detect)
+
+    trending._article_tokens("Prezydent widzi miasto", "pl")  # stored language: no detect
+    assert asked == ["pl"]
+    assert detected == []
+
+    trending._article_tokens("The president speaks", "")  # empty: detect fallback
+    assert asked == ["pl", "en"]
+    assert detected == ["The president speaks"]
+
+    trending._article_tokens("jakaś treść", "zh-cn")  # normalised to two letters
+    assert asked == ["pl", "en", "zh"]
+
+
+def test_get_nlp_short_circuits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "trending_pos_enabled", False)
+    assert trending._get_nlp("pl") is None  # disabled: never loads
+
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    assert trending._get_nlp("ja") is None  # no model for the language
+    assert trending._get_nlp(None) is None
+    assert trending._nlp_cache == {}  # nothing was even attempted
+
+
+def test_load_model_failure_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    loads: list[str] = []
+
+    def fake_load(name: str) -> Any:
+        loads.append(name)
+        raise OSError("not installed")
+
+    def fake_run(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.CalledProcessError(1, "spacy download")
+
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    monkeypatch.setattr(spacy, "load", fake_load)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert trending._get_nlp("pl") is None  # load fails, download fails
+    assert loads == ["pl_core_news_sm"]
+    assert trending._get_nlp("pl") is None  # cached failure: no second attempt
+    assert loads == ["pl_core_news_sm"]
+
+
+def test_load_model_non_oserror_failure_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A corrupt/incompatible model raises ValueError, not OSError — it must
+    # still fall back instead of 500-ing the endpoint.
+    loads: list[str] = []
+
+    def fake_load(name: str) -> Any:
+        loads.append(name)
+        raise ValueError("corrupt model")
+
+    def fake_run(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.CalledProcessError(1, "spacy download")
+
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    monkeypatch.setattr(spacy, "load", fake_load)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert trending._get_nlp("pl") is None
+    assert trending._get_nlp("pl") is None  # cached: no second attempt
+    assert loads == ["pl_core_news_sm"]
+
+
+@pytest.mark.skipif(not _PL_MODEL_INSTALLED, reason="pl_core_news_sm not installed")
+async def test_pos_filtering_end_to_end_pl(
+    client: AsyncClient,
+    db_session: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the Polish model available, adjectives, copula and modal verbs drop
+    out and nouns survive — the fix for function words like "może"/"jest"
+    reaching trending."""
+    monkeypatch.setattr(settings, "trending_pos_enabled", True)
+    monkeypatch.setattr(trending, "detect", lambda text: "pl")
+    now = utcnow()
+    await setup_admin(client)
+    await _seed(
+        db_session,
+        [
+            (now - timedelta(hours=1), "Prezydent podpisał ustawę", None),
+            (now - timedelta(hours=2), "Prezydent odwiedza senat", None),
+            (now - timedelta(hours=3), "Nowy prezydent", None),
+            (now - timedelta(hours=4), "Nowy senat", None),
+            (now - timedelta(hours=5), "Senat i prezydent", None),
+            (now - timedelta(hours=6), "Prezydent może podpisać ustawę", None),
+            (now - timedelta(hours=7), "Senat jest nowy", None),
+        ],
+    )
+    payload = await _get(client, days=3)
+    prezydent = _item(payload, "unigrams", "prezydent")
+    assert prezydent is not None  # proper noun survives
+    assert prezydent["count"] == 5  # articles 1, 2, 3, 5, 6
+    assert _item(payload, "unigrams", "senat") is not None  # noun survives
+    # adjective: appears three times and would rank without POS filtering
+    assert _item(payload, "unigrams", "nowy") is None
+    # modal verb (VERB-tagged, lemma "móc") and copula (AUX) are function words
+    assert _item(payload, "unigrams", "może") is None
+    assert _item(payload, "unigrams", "jest") is None
