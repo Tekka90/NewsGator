@@ -413,9 +413,7 @@ async def list_topics(
         session, topic_ids, window_cut, recent_cut
     )
     unread = await _topic_unread_counts(session, user, visible, topic_ids, window_cut)
-    all_rules = (
-        await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))
-    ).all()
+    all_rules = (await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))).all()
     rules = {r.source_topic_id: r for r in all_rules if r.source_topic_id is not None}
     covered_stories, covered_unread = await _rule_covered_counts(session, user, visible, rules)
     manual_stars = (
@@ -639,15 +637,11 @@ async def list_topic_groups(
     groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
     if not groups:
         return []
-    topics = (
-        await session.scalars(select(Topic).where(Topic.status == "active"))
-    ).all()
+    topics = (await session.scalars(select(Topic).where(Topic.status == "active"))).all()
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
     window_cut = utcnow() - timedelta(days=settings.topic_window_days)
     feed_ids = await _user_feed_ids(session, user)
-    group_stories, recent, last_story = await _group_window_metrics(
-        session, window_cut, recent_cut
-    )
+    group_stories, recent, last_story = await _group_window_metrics(session, window_cut, recent_cut)
     unread = await _group_unread_counts(session, user, feed_ids, window_cut)
     rules = {
         r.source_group_id: r
@@ -660,9 +654,7 @@ async def list_topic_groups(
         ).all()
     }
     member_rules = await _member_rule_counts(session, user)
-    positions = topics_svc.layout_positions(
-        {g.id: topics_svc.decode(g.centroid) for g in groups}
-    )
+    positions = topics_svc.layout_positions({g.id: topics_svc.decode(g.centroid) for g in groups})
     stats = _GroupStats(topics, group_stories, recent, last_story, unread, member_rules)
     return _sorted_groups([stats.out(g, rules.get(g.id), positions[g.id]) for g in groups])
 

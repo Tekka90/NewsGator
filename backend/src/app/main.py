@@ -470,9 +470,7 @@ async def _ensure_schema_and_seed() -> None:
         try:
             await init_vector_store(session)
         except Exception as exc:
-            logger.warning(
-                "Vector store init failed (%s) — in-memory fallback", exc, exc_info=True
-            )
+            logger.warning("Vector store init failed (%s) — in-memory fallback", exc, exc_info=True)
         break
 
 

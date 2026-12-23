@@ -900,9 +900,7 @@ def _plan_group_vectors(
     return by_id, vectors, group_weights, plan, group_vectors
 
 
-def _match_by_overlap(
-    plan: list[list[int]], old_members: dict[int, set[int]]
-) -> dict[int, int]:
+def _match_by_overlap(plan: list[list[int]], old_members: dict[int, set[int]]) -> dict[int, int]:
     # A plan that mostly contains a previous group's members inherits its identity. More
     # than one plan may inherit it after a semantic split; named-label fusion later
     # reconciles them back into one stable galaxy without regenerating its label.
@@ -974,9 +972,7 @@ async def _name_groups(
     return named
 
 
-def _absorb_label_aliases(
-    named: list[NamedTopicGroup], existing: dict[int, TopicGroup]
-) -> None:
+def _absorb_label_aliases(named: list[NamedTopicGroup], existing: dict[int, TopicGroup]) -> None:
     # Labels are the final equivalence relation. Existing aliases also absorb fragments
     # whose centroid changed enough that only their name still identifies the galaxy.
     for group in named:
@@ -1091,6 +1087,7 @@ async def _apply_topic_groups(
         if topic.group_id != new_gid:
             topic.group_id = new_gid
     await session.commit()
+
 
 async def _redirect_group_rules(
     session: AsyncSession,
