@@ -17,12 +17,8 @@ class Settings(BaseSettings):
     # Compose passes ${VAR} through even when unset, yielding empty strings —
     # treat those as "not set" so defaults apply (and they aren't env-locked).
     @field_validator(
-        "qdrant_url",
-        "qdrant_api_key",
-        "embed_base_url",
-        "readeck_base_url",
-        "readeck_token",
-        mode="before",
+        "qdrant_url", "qdrant_api_key", "embed_base_url", "readeck_base_url",
+        "readeck_token", mode="before",
     )
     @classmethod
     def _empty_str_is_none(cls, v: object) -> object:

@@ -664,7 +664,9 @@ async def list_topic_groups(
         ).all()
     }
     member_rules = await _member_rule_counts(session, user)
-    positions = topics_svc.layout_positions({g.id: topics_svc.decode(g.centroid) for g in groups})
+    positions = topics_svc.layout_positions(
+        {g.id: topics_svc.decode(g.centroid) for g in groups}
+    )
     stats = _GroupStats(topics, group_stories, recent, last_story, unread, member_rules)
     return _sorted_groups([stats.out(g, rules.get(g.id), positions[g.id]) for g in groups])
 
