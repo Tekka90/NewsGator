@@ -472,7 +472,9 @@ async def create_manual_rule(
     label = " ".join(query.split())
     if not MANUAL_LABEL_MIN_LEN <= len(label) <= MANUAL_LABEL_MAX_LEN:
         raise ManualTopicError("invalid_length")
-    rules = (await session.scalars(select(TopicRule).where(TopicRule.user_id == user_id))).all()
+    rules = (
+        await session.scalars(select(TopicRule).where(TopicRule.user_id == user_id))
+    ).all()
     manual = [r for r in rules if r.source_kind == "manual"]
     for old in manual:
         if old.label.casefold() == label.casefold():
@@ -900,7 +902,9 @@ def _plan_group_vectors(
     return by_id, vectors, group_weights, plan, group_vectors
 
 
-def _match_by_overlap(plan: list[list[int]], old_members: dict[int, set[int]]) -> dict[int, int]:
+def _match_by_overlap(
+    plan: list[list[int]], old_members: dict[int, set[int]]
+) -> dict[int, int]:
     # A plan that mostly contains a previous group's members inherits its identity. More
     # than one plan may inherit it after a semantic split; named-label fusion later
     # reconciles them back into one stable galaxy without regenerating its label.
@@ -972,7 +976,9 @@ async def _name_groups(
     return named
 
 
-def _absorb_label_aliases(named: list[NamedTopicGroup], existing: dict[int, TopicGroup]) -> None:
+def _absorb_label_aliases(
+    named: list[NamedTopicGroup], existing: dict[int, TopicGroup]
+) -> None:
     # Labels are the final equivalence relation. Existing aliases also absorb fragments
     # whose centroid changed enough that only their name still identifies the galaxy.
     for group in named:

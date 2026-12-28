@@ -78,7 +78,9 @@ def _vec(on: int, dim: int = 8, jitter: float = 0.0) -> list[float]:
     return v.tolist()
 
 
-async def _seed(db_session, store: InMemoryVectorStore, *, single_host: bool = False) -> list[int]:
+async def _seed(
+    db_session, store: InMemoryVectorStore, *, single_host: bool = False
+) -> list[int]:
     """Five stories on axis 0 (the topic) and two unrelated ones."""
     async with db_session() as s:
         feed = Feed(url="https://t.example.com/rss", title="T")
@@ -526,7 +528,9 @@ async def test_orphaned_detected_rule_never_becomes_a_manual_topic(
         rule.source_topic_id = None
         await s.commit()
 
-    manual = await client.get("/api/topics", params={"all": "true", "manual_only": "true"})
+    manual = await client.get(
+        "/api/topics", params={"all": "true", "manual_only": "true"}
+    )
     assert manual.status_code == 200 and manual.json() == []
 
 
@@ -689,7 +693,9 @@ async def test_groups_api_scoping_and_identity(client: AsyncClient, db_session, 
 
     topics = (await client.get("/api/topics", params={"all": "true"})).json()
     assert {t["group_id"] for t in topics} == {g["id"] for g in groups}
-    only = (await client.get("/api/topics", params={"all": "true", "group": first["id"]})).json()
+    only = (
+        await client.get("/api/topics", params={"all": "true", "group": first["id"]})
+    ).json()
     assert len(only) == 1 and only[0]["group_id"] == first["id"] and len(only[0]["position"]) == 3
 
     # ids and labels survive a second sweep
@@ -950,7 +956,9 @@ async def test_unhide_all_keeps_rules_for_future_stories(
     assert ids
 
 
-async def test_set_aside_follow_and_saved_override(client: AsyncClient, db_session, store) -> None:
+async def test_set_aside_follow_and_saved_override(
+    client: AsyncClient, db_session, store
+) -> None:
     ids, rule_id = await _muted(client, db_session, store)
     await client.delete(f"/api/topic-rules/{rule_id}", params={"keep_hidden": "true"})
     assert len((await client.get("/api/stories")).json()) == 2

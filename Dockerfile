@@ -32,7 +32,14 @@ RUN uv pip install --system --no-cache .
 # spaCy POS models for trending words (api/trending.py), baked in so the
 # endpoint never downloads at runtime. ~15-50 MB each — drop the ones for
 # languages you do not subscribe feeds in.
-RUN set -e; for m in en pl de fr es it pt nl; do python -m spacy download ${m}_core_news_sm; done
+# Model packages are not on PyPI (spacy download → "No compatible package
+# found"), so install the GitHub-release wheels directly; --no-deps skips the
+# models' strict spaCy pin (meta allows >=3.8,<3.9). No en release exists —
+# EN falls back to stopword-only filtering at runtime (trending.py tolerates it).
+RUN set -e; for m in pl de fr es it pt nl; do \
+      pip install --no-cache-dir --no-deps \
+        "https://github.com/explosion/spacy-models/releases/download/${m}_core_news_sm-3.8.0/${m}_core_news_sm-3.8.0-py3-none-any.whl"; \
+    done
 
 # frontend bundle served by adapter-node
 COPY --from=frontend /app/frontend/build ./frontend/build

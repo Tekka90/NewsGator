@@ -405,7 +405,11 @@ async def list_topics(
     topic_query = select(Topic).where(Topic.status == "active")
     if all and group is not None:
         topic_query = topic_query.where(Topic.group_id == group)
-    topics = {} if manual_only else {t.id: t for t in (await session.scalars(topic_query)).all()}
+    topics = (
+        {} 
+        if manual_only 
+        else {t.id: t for t in (await session.scalars(topic_query)).all()}
+    )
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
     window_cut = utcnow() - timedelta(days=settings.topic_window_days)
     topic_ids = list(topics)
@@ -413,7 +417,9 @@ async def list_topics(
         session, topic_ids, window_cut, recent_cut
     )
     unread = await _topic_unread_counts(session, user, visible, topic_ids, window_cut)
-    all_rules = (await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))).all()
+    all_rules = (
+        await session.scalars(select(TopicRule).where(TopicRule.user_id == user.id))
+    ).all()
     rules = {r.source_topic_id: r for r in all_rules if r.source_topic_id is not None}
     covered_stories, covered_unread = await _rule_covered_counts(session, user, visible, rules)
     manual_stars = (
@@ -637,11 +643,15 @@ async def list_topic_groups(
     groups = (await session.scalars(select(TopicGroup).order_by(TopicGroup.id))).all()
     if not groups:
         return []
-    topics = (await session.scalars(select(Topic).where(Topic.status == "active"))).all()
+    topics = (
+        await session.scalars(select(Topic).where(Topic.status == "active"))
+    ).all()
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
     window_cut = utcnow() - timedelta(days=settings.topic_window_days)
     feed_ids = await _user_feed_ids(session, user)
-    group_stories, recent, last_story = await _group_window_metrics(session, window_cut, recent_cut)
+    group_stories, recent, last_story = await _group_window_metrics(
+        session, window_cut, recent_cut
+    )
     unread = await _group_unread_counts(session, user, feed_ids, window_cut)
     rules = {
         r.source_group_id: r
@@ -813,7 +823,9 @@ async def _rule_stats(
 
 
 async def _single_rule_out(session: AsyncSession, rule: TopicRule, user: User) -> TopicRuleOut:
-    matched, unread, hidden = (await _rule_stats(session, user, [rule.id])).get(rule.id, (0, 0, 0))
+    matched, unread, hidden = (await _rule_stats(session, user, [rule.id])).get(
+        rule.id, (0, 0, 0)
+    )
     mute = rule.mode == "mute"
     return _rule_out(rule, matched, unread if mute else 0, hidden if mute else 0)
 
@@ -855,7 +867,9 @@ async def delete_topic_rule(
     await _remove_rule(session, user, rule_id, keep_hidden)
 
 
-async def _remove_rule(session: AsyncSession, user: User, rule_id: int, keep_hidden: bool) -> None:
+async def _remove_rule(
+    session: AsyncSession, user: User, rule_id: int, keep_hidden: bool
+) -> None:
     rule = await _own_rule(session, user, rule_id)
     if keep_hidden:
         await topics_svc.set_aside_rule_matches(session, rule)
@@ -890,7 +904,7 @@ async def topic_rule_feedback(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> TopicRuleOut:
-    """ "This story is not about the topic": stored as a labeled pair (invariant 9) and the
+    """This story is not about the topic": stored as a labeled pair (invariant 9) and the
     rule's threshold is raised just above this story's similarity, so it (and anything
     less similar) stops matching."""
     rule = await _own_rule(session, user, rule_id)
