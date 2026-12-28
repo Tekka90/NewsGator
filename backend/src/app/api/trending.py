@@ -452,17 +452,19 @@ _STOPWORDS = frozenset(
 )
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_MIN_WORD_LEN = 2
 _MIN_MENTIONS = 2
 _LIMIT = 30
 _SAMPLE_CHARS = 140
 _MAX_SAMPLES = 10
+_MIN_ARTICLES_FOR_CAP = 8
 
 
 def _tokens(text: str) -> list[str]:
     return [
         t
         for t in _WORD_RE.findall(text.lower())
-        if len(t) >= 2 and not t.isdigit() and t not in _STOPWORDS
+        if len(t) >= _MIN_WORD_LEN and not t.isdigit() and t not in _STOPWORDS
     ]
 
 
@@ -530,11 +532,12 @@ def _load_model(model: str) -> Language | None:
         nlp: Language | None = spacy.load(model)
         return nlp
     except Exception:  # missing (OSError), corrupt, or incompatible model
-        pass  # not installed yet — try a one-time download into site-packages
+        # not installed yet — try a one-time download into site-packages
+        logger.info("trending: spaCy model %s not loadable, downloading", model, exc_info=True)
     # shortcut: the Docker image bakes every model in, so this only fires in
     # dev environments; bake models into custom images to keep them offline.
     try:
-        subprocess.run(
+        subprocess.run(  # noqa: S603 - model comes from _MODEL_BY_LANG, never user input
             [sys.executable, "-m", "spacy", "download", model],
             check=True,
             capture_output=True,
@@ -591,7 +594,7 @@ def _article_tokens_uncached(text: str, lang: str) -> list[str]:
         t.text.lower()
         for t in nlp(text)
         if t.pos_ in _KEEP_POS
-        and len(t.text) >= 2
+        and len(t.text) >= _MIN_WORD_LEN
         and not t.text.isdigit()
         and not (t.pos_ == "VERB" and t.lemma_.lower() in modals)
     ]
@@ -713,7 +716,7 @@ async def list_trending(
     # Safety net for languages without a stopword list: a term in over half the
     # window's articles is background, not a buzz. Skipped for tiny windows
     # where the per-article share is too noisy to judge.
-    article_cap = max(2, n_current // 2) if n_current >= 8 else None
+    article_cap = max(2, n_current // 2) if n_current >= _MIN_ARTICLES_FOR_CAP else None
 
     return {
         "days": days,

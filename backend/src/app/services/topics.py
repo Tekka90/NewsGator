@@ -641,7 +641,7 @@ async def refresh_topics(session: AsyncSession) -> dict[str, int]:
     overlapping runs would each create the same topics — a call arriving while one sweep
     runs is absorbed instead of queued behind it for another full pass.
     """
-    global _sweep_in_flight
+    global _sweep_in_flight  # noqa: PLW0603 - single-flight gate; reset in finally
     if _sweep_in_flight:
         return {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
     # No await between check and set: on the single event loop this is atomic,
