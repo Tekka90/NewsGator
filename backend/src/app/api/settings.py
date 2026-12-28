@@ -76,6 +76,7 @@ OVERRIDABLE = {
     "category_suggestions_enabled": bool,
     "category_suggestion_min_articles": int,
     "category_suggestion_window_days": int,
+    "trending_enabled": bool,
 }
 
 # key -> (min, max) allowed values
@@ -250,9 +251,7 @@ async def test_qdrant(session: AsyncSession = Depends(get_session)) -> dict[str,
     import httpx
 
     url = env_settings.qdrant_url.rstrip("/")
-    headers = (
-        {"api-key": env_settings.qdrant_api_key} if env_settings.qdrant_api_key else {}
-    )
+    headers = {"api-key": env_settings.qdrant_api_key} if env_settings.qdrant_api_key else {}
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(f"{url}/version", headers=headers)

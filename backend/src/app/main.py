@@ -56,7 +56,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from app.services.translation import start_translation_worker, stop_translation_worker
         from app.workers.scheduler import start_scheduler, stop_scheduler
 
-        faulthandler.register(signal.SIGUSR1, all_threads=True)
+        # SIGUSR1/SIGUSR2 are Unix-only; getattr keeps this a no-op on Windows
+        # (and silences Pyright, whose typeshed is platform-dependent).
+        sigusr1 = getattr(signal, "SIGUSR1", None)
+        register = getattr(faulthandler, "register", None)
+        if sigusr1 is not None and register is not None:
+            register(sigusr1, all_threads=True)
 
         def _dump_tasks() -> None:
             try:
@@ -72,7 +77,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     traceback.print_stack(frame)
 
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGUSR2, _dump_tasks)
+        sigusr2 = getattr(signal, "SIGUSR2", None)
+        if sigusr2 is not None:
+            loop.add_signal_handler(sigusr2, _dump_tasks)
 
         start_worker()
         start_translation_worker()

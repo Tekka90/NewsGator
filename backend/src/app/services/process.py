@@ -252,7 +252,7 @@ async def summarize_article(session: AsyncSession, article: Article) -> bool:
         latency_ms=latency_ms,
         article=article,
         prompt_chars=len(system) + len(user),
-        completion_chars=len(article.summary) + len(article.headline or ""),
+        completion_chars=len(article.summary or "") + len(article.headline or ""),
     )
     await activity.emit(
         session,

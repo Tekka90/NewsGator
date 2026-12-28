@@ -24,6 +24,8 @@ def _hermetic_pos(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Keep trending tests hermetic: no spaCy model is loaded or downloaded
     unless a test opts in (the Polish end-to-end test does)."""
     monkeypatch.setattr(settings, "trending_pos_enabled", False)
+    # feature gate on so the endpoint tests below exercise ranking, not the 404
+    monkeypatch.setattr(settings, "trending_enabled", True)
     trending._nlp_cache.clear()
     trending._token_cache.clear()
     yield
@@ -68,6 +70,15 @@ def _item(payload: dict[str, Any], mode: str, term: str) -> dict[str, Any] | Non
 async def test_trending_requires_auth(client: AsyncClient) -> None:
     r = await client.get("/api/trending")
     assert r.status_code == 401
+
+
+async def test_disabled_flag_returns_404(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "trending_enabled", False)
+    await setup_admin(client)  # auth runs before the gate; 401 would mask it
+    r = await client.get("/api/trending")
+    assert r.status_code == 404
 
 
 async def test_unigram_and_bigram_ranking(

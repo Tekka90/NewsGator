@@ -140,6 +140,7 @@
   "g.clustering.title": "Regroupement",
   "g.clustering.hint": "Ajustez à l’aide du rapport de retour ci-dessous avant de modifier les seuils.",
   "g.ingestion.title": "Ingestion et rétention",
+  "g.trending.title": "Mots tendance",
   "f.llm_base_url": "URL de base du LLM",
   "f.llm_model": "Modèle LLM",
   "f.llm_api_key": "Clé d’API du LLM",
@@ -172,5 +173,6 @@
   "f.summary_max_sentences": "Résumé de sujet : nombre max de phrases (1-12)",
   "f.headline_min_words": "Titre : nombre min de mots (0 = aucun minimum, max 40)",
   "f.headline_max_words": "Titre : nombre max de mots (1-40)",
-  "f.headline_in_summary": "Titre généré dans l'appel de résumé (1 = oui, 0 = non ; non = appel séparé, mieux pour les petits modèles)"
+  "f.headline_in_summary": "Titre généré dans l'appel de résumé (1 = oui, 0 = non ; non = appel séparé, mieux pour les petits modèles)",
+  "f.trending_enabled": "Onglet mots tendance (1 = oui, 0 = non ; non = onglet masqué, par défaut)"
 }

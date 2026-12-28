@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     # small per-language spaCy model and only nouns/verbs are counted; languages
     # without a model (and failures to load one) fall back to the stopword list.
     trending_pos_enabled: bool = True
+    # Trending words tab (api/trending.py): opt-in, hidden by default. When off
+    # the nav link is not rendered and GET /api/trending returns 404 (same
+    # pattern as TOPICS_ENABLED / CHAT_ENABLED).
+    trending_enabled: bool = False
     topic_window_days: int = 14  # stories considered when discovering topics
     topic_min_stories: int = 5  # smallest cluster promoted to a topic
     topic_match_threshold: float = 0.55  # cosine(story centroid, topic/rule centroid)

@@ -138,6 +138,7 @@
   "g.clustering.title": "클러스터링",
   "g.clustering.hint": "임계값을 바꾸기 전에 아래 피드백 보고서로 조정하세요.",
   "g.ingestion.title": "수집 및 보관",
+  "g.trending.title": "트렌드 단어",
   "f.llm_base_url": "LLM 기본 URL",
   "f.llm_model": "LLM 모델",
   "f.llm_api_key": "LLM API 키",
@@ -170,5 +171,6 @@
   "f.summary_max_sentences": "스토리 요약 최대 문장 수(1-12)",
   "f.headline_min_words": "헤드라인 최소 단어 수(0 = 최소 없음, 최대 40)",
   "f.headline_max_words": "헤드라인 최대 단어 수(1-40)",
-  "f.headline_in_summary": "요약 호출에서 헤드라인도 생성(1 = 켜기, 0 = 끄기. 끄기 = 별도 호출, 소형 모델에 적합)"
+  "f.headline_in_summary": "요약 호출에서 헤드라인도 생성(1 = 켜기, 0 = 끄기. 끄기 = 별도 호출, 소형 모델에 적합)",
+  "f.trending_enabled": "트렌드 단어 탭(1 = 켜기, 0 = 끄기; 끄기 = 탭 숨김, 기본값)"
 }

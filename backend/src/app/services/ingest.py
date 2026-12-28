@@ -125,14 +125,14 @@ def _entry_guid(entry: feedparser.FeedParserDict) -> str:
 def _entry_published(entry: feedparser.FeedParserDict) -> datetime | None:
     for key in ("published", "updated"):
         raw = entry.get(key)
-        if raw:
+        if isinstance(raw, str) and raw:
             try:
                 dt = parsedate_to_datetime(raw)
                 return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
             except (TypeError, ValueError):
                 pass  # ISO 8601 (Atom) — fall through to feedparser's parsed struct
         struct = entry.get(f"{key}_parsed")
-        if struct:
+        if isinstance(struct, tuple):
             return datetime.fromtimestamp(calendar.timegm(struct), tz=UTC)
     return None
 

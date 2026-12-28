@@ -12,6 +12,8 @@
   const { children } = $props();
   let ready = $state(false);
   let queueDepth = $state(0);
+  // from the SSE hello event; gates the Trending nav link (TRENDING_ENABLED)
+  let trendingEnabled = $state(false);
   // Height of the sticky nav, exposed as --nav-h so pages can stick their own
   // toolbars right below it (stories list header, …) without hardcoding pixels.
   let navEl = $state<HTMLElement>();
@@ -67,6 +69,12 @@
       if (payload.action === 'llm_paused') $llmPaused = true;
       if (payload.action === 'llm_resumed') $llmPaused = false;
     };
+    // Named event — onmessage doesn't fire for it. Carries the server's global
+    // feature flags; the Trending nav link is gated on trending_enabled.
+    source.addEventListener('hello', (msg) => {
+      const payload = JSON.parse(msg.data);
+      if (payload.trending_enabled !== undefined) trendingEnabled = payload.trending_enabled;
+    });
   }
 
   async function logout() {
@@ -89,7 +97,9 @@
     <nav bind:this={navEl}>
       <strong class="brand">NewsGator</strong>
       <a href={resolve('/')} class:active={page.url.pathname === '/'}>{$t('nav.stories')}</a>
-      <a href={resolve('/trending')} class:active={page.url.pathname.startsWith('/trending')}>{$t('nav.trending')}</a>
+      {#if trendingEnabled}
+        <a href={resolve('/trending')} class:active={page.url.pathname.startsWith('/trending')}>{$t('nav.trending')}</a>
+      {/if}
       <a href={resolve('/ai')} class:active={page.url.pathname.startsWith('/ai') || page.url.pathname.startsWith('/chat')}>{$t('nav.ai')}</a>
       <a href={resolve('/feeds')} class:active={page.url.pathname.startsWith('/feeds')}>{$t('nav.feeds')}</a>
       <a href={resolve('/activity')} class:active={page.url.pathname.startsWith('/activity')}>{$t('nav.activity')}</a>

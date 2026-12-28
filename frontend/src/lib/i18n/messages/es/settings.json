@@ -140,6 +140,7 @@
   "g.clustering.title": "Agrupación",
   "g.clustering.hint": "Ajusta con el informe de feedback de abajo antes de cambiar los umbrales.",
   "g.ingestion.title": "Ingesta y retención",
+  "g.trending.title": "Palabras en tendencia",
   "f.llm_base_url": "URL base del LLM",
   "f.llm_model": "Modelo LLM",
   "f.llm_api_key": "Clave de API del LLM",
@@ -172,5 +173,6 @@
   "f.summary_max_sentences": "Resumen de historia: máx. de frases (1-12)",
   "f.headline_min_words": "Titular: mín. de palabras (0 = sin mínimo, máx. 40)",
   "f.headline_max_words": "Titular: máx. de palabras (1-40)",
-  "f.headline_in_summary": "Titular generado en la llamada de resumen (1 = sí, 0 = no; no = llamada aparte, mejor para modelos pequeños)"
+  "f.headline_in_summary": "Titular generado en la llamada de resumen (1 = sí, 0 = no; no = llamada aparte, mejor para modelos pequeños)",
+  "f.trending_enabled": "Pestaña de palabras en tendencia (1 = sí, 0 = no; no = pestaña oculta, predeterminado)"
 }

@@ -199,7 +199,12 @@ async def stream(user: User = Depends(current_user)) -> StreamingResponse:
     async def gen() -> AsyncIterator[str]:
         q = activity.subscribe()
         try:
-            hello = {"llm_queue_depth": queue_depth(), "llm_paused": llm_client.is_paused()}
+            hello = {
+                "llm_queue_depth": queue_depth(),
+                "llm_paused": llm_client.is_paused(),
+                # global feature flags the layout needs on connect (nav gating)
+                "trending_enabled": settings.trending_enabled,
+            }
             yield f"event: hello\ndata: {json.dumps(hello)}\n\n"
             while True:
                 try:
