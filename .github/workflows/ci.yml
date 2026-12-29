@@ -57,3 +57,15 @@ jobs:
         run: npm run i18n:check
       - name: Build
         run: npm run build
+
+  mermaid:
+    name: Mermaid diagrams parse
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check Mermaid diagrams
+        uses: jasonworden/mermaid-lint-action@0b6789f8538285cad949c039ae06e4656a2dbc5e # v1.7.0
