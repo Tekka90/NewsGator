@@ -285,8 +285,8 @@ flowchart TD
     B --> B1[Fetch full text from source URL<br/>trafilatura; fallback to RSS content.<br/>Recovers og:image when the RSS entry had no media]
     B1 --> C[Detect language]
     C --> D{language == SUMMARY_LANGUAGE?}
-    D -- no --> E[LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE (+ headline if HEADLINE_IN_SUMMARY)]
-    D -- yes --> F[LLM: summarize (+ headline if HEADLINE_IN_SUMMARY)]
+    D -- no --> E["LLM: translate-and-summarize<br/>into SUMMARY_LANGUAGE (+ headline if HEADLINE_IN_SUMMARY)"]
+    D -- yes --> F["LLM: summarize (+ headline if HEADLINE_IN_SUMMARY)"]
     E --> G[Embed: title + summary<br/>in SUMMARY_LANGUAGE]
     F --> G
     G --> H[ANN search: nearest NON-FROZEN story<br/>centroids, cosine similarity]
@@ -297,7 +297,7 @@ flowchart TD
     L -- yes --> J
     L -- no --> M[Create new story]
     K -- no --> M
-    M --> N[Story title: stored article.headline<br/>(else LLM headline call)]
+    M --> N["Story title: stored article.headline<br/>(else LLM headline call)"]
     J --> N
     N --> O[Emit activity event<br/>→ §7 live status]
 ```
