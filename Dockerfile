@@ -9,7 +9,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- backend runtime ---
-FROM python:3.12-slim AS backend
+FROM python:3.13-slim AS backend
 # Injected by the release workflow (tag → APP_VERSION, commit SHA → GIT_COMMIT);
 # reported by /api/health and the API docs.
 ARG APP_VERSION=dev
@@ -45,7 +45,7 @@ RUN set -e; for m in pl de fr es it pt nl; do \
 COPY --from=frontend /app/frontend/build ./frontend/build
 COPY --from=frontend /app/frontend/package.json ./frontend/package.json
 
-# Node runtime for adapter-node (python:3.12-slim ships no node)
+# Node runtime for adapter-node (python:3.13-slim ships no node)
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 
 COPY docker/entrypoint.sh /entrypoint.sh
