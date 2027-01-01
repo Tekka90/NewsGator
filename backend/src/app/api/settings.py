@@ -76,6 +76,7 @@ OVERRIDABLE = {
     "category_suggestions_enabled": bool,
     "category_suggestion_min_articles": int,
     "category_suggestion_window_days": int,
+    "trending_enabled": bool,
 }
 
 # key -> (min, max) allowed values

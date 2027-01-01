@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_user
+from app.api.deps import admin_user, current_user
 from app.api.stories import _ignored_sql, _user_feed_ids
 from app.core.config import settings
 from app.core.db import get_session
@@ -28,7 +28,7 @@ from app.models import (
     User,
     utcnow,
 )
-from app.services import activity
+from app.services import activity, llm_client
 from app.services import topics as topics_svc
 from app.services.vectorstore import cosine_similarity, get_vector_store
 
@@ -179,6 +179,33 @@ def _rule_out(
 def _require_enabled() -> None:
     if not settings.topics_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Topics are disabled")
+
+
+@router.post("/topics/refresh", status_code=status.HTTP_202_ACCEPTED)
+async def trigger_topic_refresh(
+    background: BackgroundTasks,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Run the topic sweep right now instead of waiting for the schedule (admin).
+
+    The sweep re-checks the pause flag itself and coalesces with a sweep already
+    in flight, so a manual trigger overlapping the scheduled run stays harmless.
+    """
+    _require_enabled()
+    if llm_client.is_paused():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "LLM processing is paused — resume it before running the sweep",
+        )
+    from app.workers.scheduler import topic_refresh_sweep
+
+    # Audit first, schedule second: if the commit fails the sweep must not run
+    # without a record of who triggered it.
+    await activity.emit(session, "topics", "topic_sweep_manual", {"by": user.username})
+    await session.commit()
+    background.add_task(topic_refresh_sweep)
+    return {"scheduled": True}
 
 
 @dataclass
@@ -379,8 +406,8 @@ async def list_topics(
     if all and group is not None:
         topic_query = topic_query.where(Topic.group_id == group)
     topics = (
-        {}
-        if manual_only
+        {} 
+        if manual_only 
         else {t.id: t for t in (await session.scalars(topic_query)).all()}
     )
     recent_cut = utcnow() - timedelta(hours=RECENT_HOURS)
@@ -879,7 +906,7 @@ async def topic_rule_feedback(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> TopicRuleOut:
-    """"This story is not about the topic": stored as a labeled pair (invariant 9) and the
+    """This story is not about the topic": stored as a labeled pair (invariant 9) and the
     rule's threshold is raised just above this story's similarity, so it (and anything
     less similar) stops matching."""
     rule = await _own_rule(session, user, rule_id)

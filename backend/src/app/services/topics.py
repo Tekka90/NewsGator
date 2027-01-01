@@ -12,7 +12,6 @@ the topic fading and re-matches when the subject comes back.
   the Apple standalone pipeline and covered by ``tests/fixtures/topic_vectors.json``.
 """
 
-import asyncio
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -632,20 +631,29 @@ async def _label_topic(
         return fallback, ""
 
 
-_refresh_lock = asyncio.Lock()
+_sweep_in_flight = False
 
 
 async def refresh_topics(session: AsyncSession) -> dict[str, int]:
     """Discover new topics, refresh counts, fade stale topics, expire rules. Commits.
 
-    Serialized: a first sweep labels every topic with the LLM and can take minutes, and two
-    overlapping runs would each create the same topics.
+    Coalesced: a first sweep labels every topic with the LLM and can take minutes, and two
+    overlapping runs would each create the same topics — a call arriving while one sweep
+    runs is absorbed instead of queued behind it for another full pass.
     """
-    async with _refresh_lock:
+    global _sweep_in_flight  # noqa: PLW0603 - single-flight gate; reset in finally
+    if _sweep_in_flight:
+        return {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
+    # No await between check and set: on the single event loop this is atomic,
+    # which is also what serialises concurrent callers (replaces the old asyncio.Lock).
+    _sweep_in_flight = True
+    try:
         report = await _refresh_topics(session)
         if settings.topics_enabled:
             report.update(await _refresh_groups(session))
         return report
+    finally:
+        _sweep_in_flight = False
 
 
 def _as_utc(value: datetime) -> datetime:

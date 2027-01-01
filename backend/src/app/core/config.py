@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     # treat those as "not set" so defaults apply (and they aren't env-locked).
     @field_validator(
         "qdrant_url", "qdrant_api_key", "embed_base_url", "readeck_base_url",
-        "readeck_token", mode="before"
+        "readeck_token", mode="before",
     )
     @classmethod
     def _empty_str_is_none(cls, v: object) -> object:
@@ -127,6 +127,14 @@ class Settings(BaseSettings):
 
     # Topic Radar (services/topics.py): clusters of stories users can mute / follow
     topics_enabled: bool = True
+    # Trending words (api/trending.py): when on, articles are POS-tagged with a
+    # small per-language spaCy model and only nouns/verbs are counted; languages
+    # without a model (and failures to load one) fall back to the stopword list.
+    trending_pos_enabled: bool = True
+    # Trending words tab (api/trending.py): opt-in, hidden by default. When off
+    # the nav link is not rendered and GET /api/trending returns 404 (same
+    # pattern as TOPICS_ENABLED / CHAT_ENABLED).
+    trending_enabled: bool = False
     topic_window_days: int = 14  # stories considered when discovering topics
     topic_min_stories: int = 5  # smallest cluster promoted to a topic
     topic_match_threshold: float = 0.55  # cosine(story centroid, topic/rule centroid)

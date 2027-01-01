@@ -140,6 +140,7 @@
   "g.clustering.title": "Raggruppamento",
   "g.clustering.hint": "Regola tramite il report di feedback qui sotto prima di modificare le soglie.",
   "g.ingestion.title": "Acquisizione e conservazione",
+  "g.trending.title": "Parole di tendenza",
   "f.llm_base_url": "URL di base dell’LLM",
   "f.llm_model": "Modello LLM",
   "f.llm_api_key": "Chiave API dell’LLM",
@@ -172,5 +173,6 @@
   "f.summary_max_sentences": "Riassunto della storia: frasi max (1-12)",
   "f.headline_min_words": "Titolo: parole min (0 = nessun minimo, max 40)",
   "f.headline_max_words": "Titolo: parole max (1-40)",
-  "f.headline_in_summary": "Titolo generato nella chiamata di riassunto (1 = sì, 0 = no; no = chiamata separata, meglio per modelli piccoli)"
+  "f.headline_in_summary": "Titolo generato nella chiamata di riassunto (1 = sì, 0 = no; no = chiamata separata, meglio per modelli piccoli)",
+  "f.trending_enabled": "Scheda parole di tendenza (1 = sì, 0 = no; no = scheda nascosta, predefinito)"
 }

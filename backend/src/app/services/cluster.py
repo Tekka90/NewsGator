@@ -81,7 +81,7 @@ async def cluster_article(session: AsyncSession, article_id: int) -> None:
 
     # Candidates from the store, then exclude frozen stories + exact cosine re-rank
     ranked: list[tuple[Story, float]] = []
-    for story_id, _approx in await store.search_story_centroids(list(vec), limit=5):
+    for story_id, _approx in await store.search_story_centroids([float(v) for v in vec], limit=5):
         story = await session.get(Story, story_id)
         if story is None or story.is_frozen:
             continue

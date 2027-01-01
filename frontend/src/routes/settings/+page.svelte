@@ -411,6 +411,10 @@
         { key: 'headline_max_words' },
         { key: 'headline_in_summary' }
       ]
+    },
+    {
+      id: 'trending',
+      fields: [{ key: 'trending_enabled' }]
     }
   ];
 

@@ -35,5 +35,9 @@
   "resumeAction": "Verarbeitung fortsetzen",
   "pauseHint": "Alle Anfragen an den LLM-Server anhalten (Wartung). Lesen und Abruf funktionieren weiter; Artikel warten in der Warteschlange.",
   "pauseEnvLocked": "Über die Umgebungsvariable LLM_PAUSED gesetzt – auf dem Server ändern.",
-  "pausedState": "Pausiert – es werden keine Anfragen an den LLM-Server gesendet."
+  "pausedState": "Pausiert – es werden keine Anfragen an den LLM-Server gesendet.",
+  "sweepAction": "Themen-Lauf starten",
+  "sweepHint": "Themen für den Radar jetzt sofort erfassen – ohne auf den Zeitplan zu warten.",
+  "sweepPausedHint": "LLM-Verarbeitung pausiert – zuerst fortsetzen.",
+  "sweepFailed": "Themenlauf konnte nicht gestartet werden."
 }

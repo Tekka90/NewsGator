@@ -1,0 +1,17 @@
+{
+  "title": "Parole di tendenza",
+  "hint": "Frequenza delle parole in titoli e oculari: finestra attuale vs precedente. Clicca una parola per vedere gli esempi.",
+  "window": "Finestra",
+  "d1": "1 giorno",
+  "d3": "3 giorni",
+  "d7": "7 giorni",
+  "words": "Parole",
+  "pairs": "Coppie",
+  "term": "Termine",
+  "mentions": "Menzioni",
+  "change": "Cambio",
+  "articles": "Articoli",
+  "empty": "Nessuna parola di tendenza nella finestra scelta: lascia arrivare altri articoli.",
+  "loading": "Caricamento…",
+  "error": "Impossibile caricare le parole di tendenza."
+}

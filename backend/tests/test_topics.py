@@ -1,5 +1,6 @@
 """Topic Radar: pure matching contract, discovery sweep, rules, story-list filtering."""
 
+import asyncio
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from app.api import stories as stories_api
 from app.api import topics as topics_api
 from app.core.config import settings
 from app.models import (
+    ActivityEvent,
     Article,
     Feed,
     Story,
@@ -131,6 +133,69 @@ async def test_refresh_discovers_topic(client: AsyncClient, db_session, store) -
     assert listed[0]["covered_unread_count"] is None
 
 
+async def test_manual_sweep_endpoint_triggers_sweep(
+    client: AsyncClient, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The admin button runs the sweep immediately and logs who triggered it."""
+    await setup_admin(client)
+    ran: list[bool] = []
+
+    async def fake_sweep() -> None:
+        ran.append(True)
+
+    monkeypatch.setattr("app.workers.scheduler.topic_refresh_sweep", fake_sweep)
+    r = await client.post("/api/topics/refresh")
+    assert r.status_code == 202, r.text
+    assert r.json() == {"scheduled": True}
+    assert ran == [True]  # the background task ran the (patched) sweep
+    async with db_session() as s:
+        actions = set((await s.scalars(select(ActivityEvent.action))).all())
+    assert "topic_sweep_manual" in actions
+
+
+async def test_manual_sweep_rejected_when_llm_paused(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_admin(client)
+    monkeypatch.setattr(settings, "llm_paused", True)
+    r = await client.post("/api/topics/refresh")
+    assert r.status_code == 409
+
+
+async def test_refresh_coalesces_a_sweep_already_in_flight(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sweep arriving while one runs is absorbed, not queued for another full pass."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    runs = 0
+
+    async def slow_sweep(session) -> dict[str, int]:
+        nonlocal runs
+        runs += 1
+        started.set()
+        await release.wait()
+        return {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
+
+    monkeypatch.setattr(topics_svc, "_refresh_topics", slow_sweep)
+    monkeypatch.setattr(settings, "topics_enabled", False)  # skip the group refresh
+    empty = {"created": 0, "faded": 0, "rules_expired": 0, "assigned": 0}
+    async with db_session() as s:
+        first = asyncio.create_task(topics_svc.refresh_topics(s))
+        try:
+            await started.wait()
+            second = await topics_svc.refresh_topics(s)
+            assert second == empty
+            assert runs == 1  # coalesced: no second sweep behind the first
+            release.set()
+            await first
+            third = await topics_svc.refresh_topics(s)  # flag cleared → runs again
+            assert third == empty
+            assert runs == 2
+        finally:
+            release.set()  # never leave the in-flight flag set for later tests
+
+
 async def test_refresh_discovers_five_stories_from_one_domain(
     client: AsyncClient, db_session, store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,24 +271,49 @@ def test_radar_sort_priority_and_stable_tiebreakers() -> None:
     )
     items = [
         topics_api.TopicOut(
-            id=5, label="Zulu", story_count=20, unread_count=1, recent_count=10,
-            last_story_at="2026-01-05T00:00:00+00:00", **base
+            id=5,
+            label="Zulu",
+            story_count=20,
+            unread_count=1,
+            recent_count=10,
+            last_story_at="2026-01-05T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=4, label="Alpha", story_count=10, unread_count=2, recent_count=0,
-            last_story_at="2026-01-01T00:00:00+00:00", **base
+            id=4,
+            label="Alpha",
+            story_count=10,
+            unread_count=2,
+            recent_count=0,
+            last_story_at="2026-01-01T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=3, label="Beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=3,
+            label="Beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=2, label="beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=2,
+            label="beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
         topics_api.TopicOut(
-            id=1, label="beta", story_count=30, unread_count=1, recent_count=11,
-            last_story_at="2026-01-03T00:00:00+00:00", **base
+            id=1,
+            label="beta",
+            story_count=30,
+            unread_count=1,
+            recent_count=11,
+            last_story_at="2026-01-03T00:00:00+00:00",
+            **base,
         ),
     ]
 

@@ -10,9 +10,10 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import httpx
 import pytest
@@ -90,18 +91,26 @@ def live() -> Iterator[httpx.Client]:
                 _stop_server(proc)
                 assert not ignored_database.exists()
                 if fixture_directory is not None:
-                    assert (
-                        not fixture_directory.exists()
-                    ), "Fixture database must be removed after shutdown"
+                    assert not fixture_directory.exists(), (
+                        "Fixture database must be removed after shutdown"
+                    )
 
 
-def login(client: httpx.Client, credentials: dict = READER) -> dict:
+def login(client: httpx.Client, credentials: Mapping[str, str] = READER) -> dict[str, Any]:
     response = client.post("/api/auth/login", json=credentials)
     assert response.status_code == 200, response.text
-    body = response.json()
+    body: dict[str, Any] = response.json()
     assert set(body) == {
-        "id", "username", "is_admin", "summary_language", "story_sort",
-        "story_order", "story_filter", "last_preset_id", "ui_language", "token",
+        "id",
+        "username",
+        "is_admin",
+        "summary_language",
+        "story_sort",
+        "story_order",
+        "story_filter",
+        "last_preset_id",
+        "ui_language",
+        "token",
     }
     client.cookies.clear()
     client.headers["Authorization"] = f"Bearer {body['token']}"
@@ -121,9 +130,9 @@ def test_auth_bearer_preferences_and_invalid_session(live: httpx.Client) -> None
     assert "token" not in response.json()
     token = live.post("/api/auth/session-token").json()["token"]
     live.headers.pop("Authorization")
-    assert live.get("/api/auth/me", params={"token": token}).json()["username"] == READER[
-        "username"
-    ]
+    assert (
+        live.get("/api/auth/me", params={"token": token}).json()["username"] == READER["username"]
+    )
     assert live.post("/api/auth/logout").status_code == 204
     assert live.get("/api/auth/me", headers={"Authorization": "Bearer invalid"}).status_code == 401
 
@@ -133,47 +142,106 @@ def test_story_list_detail_revision_and_feed_options(live: httpx.Client) -> None
     stories = live.get("/api/stories").json()
     assert [story["id"] for story in stories] == [1, 2]
     assert stories[0] == {
-        "id": 1, "title": "Apple contract RSS story", "summary": "Updated RSS facts.",
-        "category": "Tech", "image_url": None, "version": 2, "is_frozen": False,
-        "source_count": 1, "source_hosts": ["127.0.0.1"], "shared_link_url": None,
+        "id": 1,
+        "title": "Apple contract RSS story",
+        "summary": "Updated RSS facts.",
+        "category": "Tech",
+        "image_url": None,
+        "version": 2,
+        "is_frozen": False,
+        "source_count": 1,
+        "source_hosts": ["127.0.0.1"],
+        "shared_link_url": None,
         "published_at": STAMP,
-        "last_updated_at": STAMP, "is_read": True, "updated_since_read": True,
-        "saved": False, "saved_at": None,
+        "last_updated_at": STAMP,
+        "is_read": True,
+        "updated_since_read": True,
+        "saved": False,
+        "saved_at": None,
         "readeck_bookmark_id": None,
-        "video_id": None, "media_kind": None, "video_url": None, "video_embed_url": None,
-        "video_provider": None, "video_duration": None,
-        "ignored": False, "followed": False, "topic_rule_id": None,
+        "video_id": None,
+        "media_kind": None,
+        "video_url": None,
+        "video_embed_url": None,
+        "video_provider": None,
+        "video_duration": None,
+        "ignored": False,
+        "followed": False,
+        "topic_rule_id": None,
     }
     detail = live.get("/api/stories/1").json()
     assert set(detail) == {
-        "id", "title", "summary", "category", "image_url", "version", "is_frozen",
-        "first_seen_at", "last_updated_at", "published_at", "is_read",
-        "updated_since_read", "saved", "saved_at", "articles", "revisions",
-        "readeck_bookmark_id", "video_id", "media_kind", "video_url", "video_embed_url",
-        "video_provider", "video_duration", "ignored",
+        "id",
+        "title",
+        "summary",
+        "category",
+        "image_url",
+        "version",
+        "is_frozen",
+        "first_seen_at",
+        "last_updated_at",
+        "published_at",
+        "is_read",
+        "updated_since_read",
+        "saved",
+        "saved_at",
+        "articles",
+        "revisions",
+        "readeck_bookmark_id",
+        "video_id",
+        "media_kind",
+        "video_url",
+        "video_embed_url",
+        "video_provider",
+        "video_duration",
+        "ignored",
         "radar",
     }
     assert detail["revisions"] == [
         {"version": 1, "summary": "Original RSS facts.", "created_at": STAMP},
         {"version": 2, "summary": "Updated RSS facts.", "created_at": STAMP},
     ]
-    assert detail["articles"] == [{
-        "id": 1, "title": "RSS source", "url": f"{live.base_url}fixture/source/1",
-        "image_url": None, "language": "en", "summary": "Updated RSS facts.",
-        "content_status": "full", "content_warning": None, "published_at": STAMP,
-        "origin_feed_title": None,
-        "feed_id": 1, "feed_title": "Apple RSS", "feed_url": f"{live.base_url}fixture/rss",
-        "video_id": None, "media_kind": None, "video_url": None, "video_embed_url": None,
-        "video_provider": None, "video_duration": None,
-        "has_full_text": False, "char_count": 18,
-    }]
+    assert detail["articles"] == [
+        {
+            "id": 1,
+            "title": "RSS source",
+            "url": f"{live.base_url}fixture/source/1",
+            "image_url": None,
+            "language": "en",
+            "summary": "Updated RSS facts.",
+            "content_status": "full",
+            "content_warning": None,
+            "published_at": STAMP,
+            "origin_feed_title": None,
+            "feed_id": 1,
+            "feed_title": "Apple RSS",
+            "feed_url": f"{live.base_url}fixture/rss",
+            "video_id": None,
+            "media_kind": None,
+            "video_url": None,
+            "video_embed_url": None,
+            "video_provider": None,
+            "video_duration": None,
+            "has_full_text": False,
+            "char_count": 18,
+        }
+    ]
     options = live.get("/api/stories/feed-options").json()
     assert options == [
-        {"id": 2, "title": "Apple Mail", "kind": "mail",
-         "url": "newsletter:newsletter@example.invalid",
-         "sender_email": "newsletter@example.invalid"},
-        {"id": 1, "title": "Apple RSS", "kind": "rss",
-         "url": f"{live.base_url}fixture/rss", "sender_email": None},
+        {
+            "id": 2,
+            "title": "Apple Mail",
+            "kind": "mail",
+            "url": "newsletter:newsletter@example.invalid",
+            "sender_email": "newsletter@example.invalid",
+        },
+        {
+            "id": 1,
+            "title": "Apple RSS",
+            "kind": "rss",
+            "url": f"{live.base_url}fixture/rss",
+            "sender_email": None,
+        },
     ]
     assert [s["id"] for s in live.get("/api/stories?feed=2&category=Science").json()] == [2]
     assert live.get("/api/stories?filter=invalid").status_code == 422
@@ -229,16 +297,24 @@ def test_chat_real_retrieval_history_and_usage_with_fake_provider(live: httpx.Cl
     assert answer["answer"] == "Deterministic fixture answer [Story 1]."
     assert answer["latency_ms"] == 7
     assert answer["stories"][0] == {
-        "id": 1, "title": "Apple contract RSS story", "category": "Tech",
-        "image_url": None, "last_updated_at": STAMP,
+        "id": 1,
+        "title": "Apple contract RSS story",
+        "category": "Tech",
+        "image_url": None,
+        "last_updated_at": STAMP,
         "source_hosts": [str(live.base_url).split("/")[2]],
-        "similarity": 1.0, "cited": True,
+        "similarity": 1.0,
+        "cited": True,
     }
     history = live.get("/api/chat/history").json()
     assert history == [
         {"role": "user", "content": "What changed?", "stories": [], "latency_ms": 0},
-        {"role": "assistant", "content": answer["answer"],
-         "stories": answer["stories"], "latency_ms": 7},
+        {
+            "role": "assistant",
+            "content": answer["answer"],
+            "stories": answer["stories"],
+            "latency_ms": 7,
+        },
     ]
     login(live, ADMIN)
     assert live.get("/api/chat/history").json() == []
@@ -258,9 +334,21 @@ def test_admin_categories_feeds_and_local_rss_ingestion(live: httpx.Client) -> N
     feeds = live.get("/api/feeds").json()
     assert len(feeds) == 2
     assert set(feeds[0]) == {
-        "id", "url", "kind", "sender_email", "title", "is_enabled", "poll_interval_min",
-        "backfill_days", "last_fetched_at", "last_error", "consecutive_failures",
-        "fetch_fulltext", "story_count", "unread_story_count", "email_count",
+        "id",
+        "url",
+        "kind",
+        "sender_email",
+        "title",
+        "is_enabled",
+        "poll_interval_min",
+        "backfill_days",
+        "last_fetched_at",
+        "last_error",
+        "consecutive_failures",
+        "fetch_fulltext",
+        "story_count",
+        "unread_story_count",
+        "email_count",
     }
     assert all(feed["story_count"] == feed["unread_story_count"] == 1 for feed in feeds)
     created = live.post("/api/categories", json={"name": "Apple custom"})
@@ -268,7 +356,8 @@ def test_admin_categories_feeds_and_local_rss_ingestion(live: httpx.Client) -> N
     category = created.json()
     assert set(category) == {"id", "name"}
     assert live.patch(f"/api/categories/{category['id']}", json={"name": "Renamed"}).json() == {
-        "id": category["id"], "name": "Renamed",
+        "id": category["id"],
+        "name": "Renamed",
     }
     assert live.delete(f"/api/categories/{category['id']}").status_code == 204
     refreshed = live.post("/api/feeds/1/refresh")
@@ -285,10 +374,17 @@ def test_admin_categories_feeds_and_local_rss_ingestion(live: httpx.Client) -> N
 
 def test_mail_accounts_are_private_and_passwords_write_only(live: httpx.Client) -> None:
     login(live)
-    created = live.post("/api/mail-accounts", json={
-        "host": "127.0.0.1", "port": 1993, "username": "fixture-mail",
-        "password": "fixture-mail-pass", "folder": "News", "use_ssl": False,
-    })
+    created = live.post(
+        "/api/mail-accounts",
+        json={
+            "host": "127.0.0.1",
+            "port": 1993,
+            "username": "fixture-mail",
+            "password": "fixture-mail-pass",
+            "folder": "News",
+            "use_ssl": False,
+        },
+    )
     assert created.status_code == 201
     account = created.json()
     assert "password" not in account
@@ -304,10 +400,15 @@ def test_mail_accounts_are_private_and_passwords_write_only(live: httpx.Client) 
 
 def test_added_local_feed_reaches_a_real_story_with_fake_inference(live: httpx.Client) -> None:
     login(live, ADMIN)
-    created = live.post("/api/feeds", json={
-        "url": f"{live.base_url}fixture/rss?client=swift",
-        "title": "Swift HTTP feed", "fetch_fulltext": False, "backfill_days": 0,
-    })
+    created = live.post(
+        "/api/feeds",
+        json={
+            "url": f"{live.base_url}fixture/rss?client=swift",
+            "title": "Swift HTTP feed",
+            "fetch_fulltext": False,
+            "backfill_days": 0,
+        },
+    )
     assert created.status_code == 201, created.text
     feed_id = created.json()["id"]
     assert live.post(f"/api/feeds/{feed_id}/refresh").json() == {"new_articles": 1}
@@ -335,10 +436,15 @@ def test_added_local_feed_reaches_a_real_story_with_fake_inference(live: httpx.C
 def test_rss_clients_do_not_cross_deduplicate(live: httpx.Client) -> None:
     login(live, ADMIN)
     for client in ("first-run", "second-run"):
-        created = live.post("/api/feeds", json={
-            "url": f"{live.base_url}fixture/rss?client={client}",
-            "title": client, "fetch_fulltext": False, "backfill_days": 0,
-        })
+        created = live.post(
+            "/api/feeds",
+            json={
+                "url": f"{live.base_url}fixture/rss?client={client}",
+                "title": client,
+                "fetch_fulltext": False,
+                "backfill_days": 0,
+            },
+        )
         assert created.status_code == 201, created.text
         feed_id = created.json()["id"]
         assert live.post(f"/api/feeds/{feed_id}/refresh").json() == {"new_articles": 1}
@@ -358,7 +464,7 @@ def test_stream_query_auth_and_actual_chat_activity(live: httpx.Client) -> None:
         lines = response.iter_lines()
         assert next(lines) == "event: hello"
         hello = json.loads(next(lines).removeprefix("data: "))
-        assert hello == {"llm_queue_depth": 0, "llm_paused": False}
+        assert hello == {"llm_queue_depth": 0, "llm_paused": False, "trending_enabled": False}
         assert live.post("/api/chat", json={"question": "Stream?"}).status_code == 200
         for line in lines:
             if line.startswith("data: "):

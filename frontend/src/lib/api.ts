@@ -25,6 +25,7 @@ import type {
   TopicMode,
   TopicPreview,
   TopicRule,
+  TrendingResponse,
   UsageByFeed,
   UsageDailyRow,
   UsageSummary,
@@ -353,6 +354,7 @@ export const api = {
       if (opts.manualOnly) q.set('manual_only', 'true');
       return req<Topic[]>(`/topics?${q}`);
     },
+    refresh: () => req<{ scheduled: boolean }>('/topics/refresh', { method: 'POST' }),
     preview: (id: number) => req<TopicPreview>(`/topics/${id}/preview`),
     createRule: (id: number, mode: TopicMode, duration: TopicDuration) =>
       req<TopicRule>(`/topics/${id}/rules`, { method: 'POST', body: { mode, duration } }),
@@ -541,6 +543,10 @@ export const api = {
         method: 'PUT',
         body: { paused }
       })
+  },
+
+  trending: {
+    list: (days: number) => req<TrendingResponse>(`/trending?days=${days}`)
   },
 
   usage: {

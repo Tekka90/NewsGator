@@ -35,5 +35,9 @@
   "resumeAction": "Resume processing",
   "pauseHint": "Pause all requests to the LLM server (maintenance). Reading and ingestion keep working; queued articles wait.",
   "pauseEnvLocked": "Set via the LLM_PAUSED environment variable — change it on the server.",
-  "pausedState": "Paused — no requests are sent to the LLM server."
+  "pausedState": "Paused — no requests are sent to the LLM server.",
+  "sweepAction": "Run topic sweep",
+  "sweepHint": "Discover and refresh radar topics right now, without waiting for the schedule.",
+  "sweepPausedHint": "LLM processing is paused — resume it first.",
+  "sweepFailed": "The sweep could not be started."
 }

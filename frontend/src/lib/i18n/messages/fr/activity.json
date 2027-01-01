@@ -35,5 +35,9 @@
   "resumeAction": "Reprendre le traitement",
   "pauseHint": "Suspend toute requête vers le serveur LLM (maintenance). La lecture et la collecte continuent ; les articles attendent en file.",
   "pauseEnvLocked": "Défini via la variable d’environnement LLM_PAUSED — à modifier sur le serveur.",
-  "pausedState": "En pause — aucune requête n’est envoyée au serveur LLM."
+  "pausedState": "En pause — aucune requête n’est envoyée au serveur LLM.",
+  "sweepAction": "Lancer le balayage des sujets",
+  "sweepHint": "Découvrir et actualiser immédiatement les sujets du radar, sans attendre la planification.",
+  "sweepPausedHint": "Le traitement LLM est en pause — reprenez-le d’abord.",
+  "sweepFailed": "Le balayage n’a pas pu être lancé."
 }

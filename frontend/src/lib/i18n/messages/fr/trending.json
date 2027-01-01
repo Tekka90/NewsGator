@@ -1,0 +1,17 @@
+{
+  "title": "Mots tendance",
+  "hint": "Fréquence des mots dans les titres et chapeaux — fenêtre actuelle vs précédente. Cliquez sur un mot pour voir des exemples.",
+  "window": "Fenêtre",
+  "d1": "1 j",
+  "d3": "3 j",
+  "d7": "7 j",
+  "words": "Mots",
+  "pairs": "Paires",
+  "term": "Terme",
+  "mentions": "Mentions",
+  "change": "Variation",
+  "articles": "Articles",
+  "empty": "Aucun mot tendance dans la fenêtre choisie — attendez l'arrivée d'autres articles.",
+  "loading": "Chargement…",
+  "error": "Impossible de charger les mots tendance."
+}

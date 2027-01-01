@@ -1,0 +1,17 @@
+{
+  "title": "Trendwörter",
+  "hint": "Häufigkeit von Wörtern in Artikel-Titeln und Schlagzeilen — aktueller Zeitraum vs. vorheriger. Klick auf ein Wort zeigt Belege.",
+  "window": "Zeitraum",
+  "d1": "1 Tag",
+  "d3": "3 Tage",
+  "d7": "7 Tage",
+  "words": "Wörter",
+  "pairs": "Wortpaare",
+  "term": "Begriff",
+  "mentions": "Erwähnungen",
+  "change": "Veränderung",
+  "articles": "Artikel",
+  "empty": "Keine Trendwörter im gewählten Zeitraum — lassen Sie weitere Artikel eintreffen.",
+  "loading": "Wird geladen…",
+  "error": "Trendwörter konnten nicht geladen werden."
+}

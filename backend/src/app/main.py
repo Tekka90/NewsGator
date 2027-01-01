@@ -24,6 +24,7 @@ from app.api import (
     presets,
     reader_accounts,
     stories,
+    trending,
     usage,
     users,
 )
@@ -55,7 +56,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from app.services.translation import start_translation_worker, stop_translation_worker
         from app.workers.scheduler import start_scheduler, stop_scheduler
 
-        faulthandler.register(signal.SIGUSR1, all_threads=True)
+        # SIGUSR1/SIGUSR2 are Unix-only; getattr keeps this a no-op on Windows
+        # (and silences Pyright, whose typeshed is platform-dependent).
+        sigusr1 = getattr(signal, "SIGUSR1", None)
+        register = getattr(faulthandler, "register", None)
+        if sigusr1 is not None and register is not None:
+            register(sigusr1, all_threads=True)
 
         def _dump_tasks() -> None:
             try:
@@ -71,7 +77,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     traceback.print_stack(frame)
 
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGUSR2, _dump_tasks)
+        sigusr2 = getattr(signal, "SIGUSR2", None)
+        if sigusr2 is not None:
+            loop.add_signal_handler(sigusr2, _dump_tasks)
 
         start_worker()
         start_translation_worker()
@@ -127,6 +135,7 @@ def create_app() -> FastAPI:
     app.include_router(usage.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
     app.include_router(topics_api.router, prefix="/api")
+    app.include_router(trending.router, prefix="/api")
     app.include_router(feed.router, prefix="/api")
     return app
 
@@ -367,16 +376,24 @@ async def _migrate_schema() -> None:
             stamp = await conn.run_sync(_legacy_stamp_revision)
         logger.info("Legacy DB without alembic_version — stamping at %s", stamp)
         proc = await asyncio.create_subprocess_exec(
-            *alembic, "stamp", stamp, cwd=BACKEND_DIR,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            *alembic,
+            "stamp",
+            stamp,
+            cwd=BACKEND_DIR,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
         out, _ = await proc.communicate()
         if proc.returncode != 0:
             raise RuntimeError(f"alembic stamp failed: {out.decode()}")
 
     proc = await asyncio.create_subprocess_exec(
-        *alembic, "upgrade", "head", cwd=BACKEND_DIR,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        *alembic,
+        "upgrade",
+        "head",
+        cwd=BACKEND_DIR,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
     out, _ = await proc.communicate()
     if proc.returncode != 0:
@@ -395,7 +412,7 @@ def _create_vec_tables_sync(database_url: str) -> None:
     prefix = "sqlite+aiosqlite:///"
     if not database_url.startswith(prefix):
         return
-    path = database_url[len(prefix):]
+    path = database_url[len(prefix) :]
     if path == ":memory:":
         return
     try:
